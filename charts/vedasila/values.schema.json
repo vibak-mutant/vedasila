@@ -1,0 +1,258 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "existingClaim": {
+      "type": "string"
+    },
+    "existingSecret": {
+      "type": "string"
+    },
+    "configRevision": {
+      "type": "string"
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[a-f0-9]{64})?$"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "embedding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^(https?://.+)?$"
+        },
+        "backend": {
+          "enum": [
+            "ollama",
+            "tei"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dimension": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "repositories": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "source_type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_type": {
+            "enum": [
+              "git",
+              "gitlab",
+              "atlas_api"
+            ]
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "source_type": {
+                "const": "git"
+              }
+            },
+            "required": [
+              "url"
+            ]
+          },
+          {
+            "properties": {
+              "source_type": {
+                "const": "gitlab"
+              }
+            },
+            "required": [
+              "project"
+            ]
+          },
+          {
+            "properties": {
+              "source_type": {
+                "const": "atlas_api"
+              }
+            },
+            "required": [
+              "api_url"
+            ]
+          }
+        ]
+      }
+    },
+    "webEnabled": {
+      "type": "boolean"
+    },
+    "resources": {
+      "type": "object"
+    },
+    "extraEnv": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "tlsSecret": {
+          "type": "string"
+        },
+        "className": {
+          "type": "string"
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "cache": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "size",
+        "storageClass"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "size": {
+          "type": "string",
+          "minLength": 1
+        },
+        "storageClass": {
+          "type": "string"
+        }
+      }
+    },
+    "postgresql": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "size",
+        "storageClass",
+        "image",
+        "resources",
+        "existingClaim"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "size": {
+          "type": "string",
+          "minLength": 1
+        },
+        "storageClass": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resources": {
+          "type": "object"
+        },
+        "existingClaim": {
+          "type": "string"
+        },
+        "externalUrl": {
+          "type": "string",
+          "pattern": "^(postgres(ql)?://[a-zA-Z0-9_.-]+@[^/?@ ]+/[a-zA-Z0-9_.-]+(\\?sslmode=(disable|require|verify-ca|verify-full))?)?$"
+        }
+      }
+    },
+    "ollama": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "size",
+        "storageClass",
+        "image",
+        "resources",
+        "existingClaim"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "size": {
+          "type": "string",
+          "minLength": 1
+        },
+        "storageClass": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resources": {
+          "type": "object"
+        },
+        "existingClaim": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "required": [
+    "postgresql",
+    "ollama",
+    "embedding",
+    "cache",
+    "existingSecret",
+    "repositories",
+    "image"
+  ]
+}

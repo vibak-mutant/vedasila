@@ -1,0 +1,24 @@
+{{- range $component := list "cache" "postgresql" "ollama" }}
+{{- $cfg := index $.Values $component }}
+{{- $claim := ternary $.Values.existingClaim $cfg.existingClaim (eq $component "cache") }}
+{{- if and $cfg.enabled (not $claim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "vedasila.name" $ }}-{{ $component }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $cfg.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $cfg.size | quote }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,19 @@
+existingSecret: knowledge-credentials
+# Add GITLAB_TOKEN to the existing Secret.
+cache:
+  enabled: false
+postgresql:
+  enabled: false
+ollama:
+  enabled: false
+embedding:
+  url: http://ollama.models.svc:11434
+extraEnv:
+  GITLAB_URL: https://gitlab.example.org
+repositories:
+  - name: handbook
+    source_type: gitlab
+    project: team/handbook
+    branch: main
+    path: docs
+    extensions: [".md"]

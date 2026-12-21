@@ -1,0 +1,92 @@
+{{- range $component := list "postgresql" "ollama" }}
+{{- $cfg := index $.Values $component }}
+{{- if $cfg.enabled }}
+{{- $name := printf "%s-%s" (include "vedasila.name" $) $component }}
+{{- $pg := eq $component "postgresql" }}
+{{- $port := ternary 5432 11434 $pg }}
+{{- $labels := dict "app.kubernetes.io/name" $name "app.kubernetes.io/instance" $.Release.Name "app.kubernetes.io/component" $component }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{ $labels | toJson }}
+spec:
+  type: ClusterIP
+  selector: {{ $labels | toJson }}
+  ports:
+    - port: {{ $port }}
+      targetPort: {{ $port }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{ $labels | toJson }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{ $labels | toJson }}
+  template:
+    metadata:
+      labels: {{ $labels | toJson }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ ternary 999 10001 $pg }}
+        runAsGroup: {{ ternary 999 10001 $pg }}
+        fsGroup: {{ ternary 999 10001 $pg }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $component }}
+          image: {{ $cfg.image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - containerPort: {{ $port }}
+          {{- if $pg }}
+          env:
+            - name: POSTGRES_DB
+              value: vedasila
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vedasila.credentials" $ | quote }}
+                  key: POSTGRES_PASSWORD
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "vedasila"]
+          {{- else }}
+          env:
+            - name: HOME
+              value: /models
+            - name: OLLAMA_HOST
+              value: "0.0.0.0:11434"
+            - name: OLLAMA_MODELS
+              value: /models/weights
+          readinessProbe:
+            tcpSocket:
+              port: 11434
+          {{- end }}
+            periodSeconds: 5
+            timeoutSeconds: 4
+          resources:
+            {{- toYaml $cfg.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ ternary "/var/lib/postgresql/data" "/models" $pg }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default $name $cfg.existingClaim | quote }}
+{{- end }}
+{{- end }}

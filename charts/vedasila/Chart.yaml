@@ -1,0 +1,8 @@
+apiVersion: v2
+name: vedasila
+description: Git knowledge base for MCP clients with PostgreSQL and vector search
+type: application
+version: 0.3.1
+appVersion: "1.0.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/vibak-mutant/vedasila

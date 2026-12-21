@@ -1,0 +1,185 @@
+{{- $v := .Values -}}
+{{- $appImage := printf "%s:%s" $v.image.repository (default .Chart.AppVersion $v.image.tag) -}}
+{{- if $v.image.digest }}{{ $appImage = printf "%s@%s" $v.image.repository $v.image.digest }}{{ end -}}
+{{- $name := include "vedasila.name" . -}}
+{{- $cache := or $v.existingClaim $v.cache.enabled -}}
+{{- if and $v.postgresql.enabled $v.postgresql.externalUrl }}{{ fail "Disable postgresql.enabled to use postgresql.externalUrl" }}{{ end -}}
+{{- $url := $v.embedding.url -}}
+{{- if $v.ollama.enabled -}}
+{{- if or $url (ne $v.embedding.backend "ollama") }}{{ fail "Disable ollama.enabled for an external embedding endpoint" }}{{ end -}}
+{{- $url = printf "http://%s-ollama:11434" $name -}}
+{{- else if not $url }}{{ fail "External embedding requires embedding.url" }}{{ end -}}
+{{- if and $v.image.digest $v.image.tag }}{{ fail "Choose image.digest or image.tag, not both" }}{{ end -}}
+{{- if not $v.repositories }}{{ fail "Supply at least one repository" }}{{ end -}}
+{{- range $repo := $v.repositories }}
+{{- if and (eq $repo.source_type "git") (not $cache) }}{{ fail "Plain Git requires cache.enabled or existingClaim" }}{{ end }}
+{{- end }}
+{{- $env := dict "MCP_HOST" "0.0.0.0" "MCP_PORT" "8000" "REPOS_CONFIG" (toJson $v.repositories) "GIT_CACHE_DIR" "/cache" "OLLAMA_URL" $url "OLLAMA_MODEL" $v.embedding.model "EMBEDDER_BACKEND" $v.embedding.backend "EMBEDDING_DIM" $v.embedding.dimension "VEDASILA_WEB" $v.webEnabled "RERANK_ENABLED" "false" }}
+{{- range $key, $value := $v.extraEnv }}
+{{- if or (and (hasKey $env $key) (ne $key "RERANK_ENABLED")) (regexMatch "(?i)(PASSWORD|TOKEN|SECRET|API_KEY|DATABASE_URL|MCP_AUTH_DISABLED|PGPASSWORD)" $key) }}{{ fail (printf "Reserved environment key: %s" $key) }}{{ end }}
+{{- $_ := set $env $key $value }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vedasila.name" . }}
+  labels:
+    {{- include "vedasila.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  minReadySeconds: 5
+  progressDeadlineSeconds: 3600
+  strategy:
+    {{- if $cache }}
+    type: Recreate
+    {{- else }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "vedasila.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vedasila.selector" . | nindent 8 }}
+      annotations:
+        vedasila.io/config-revision: {{ $v.configRevision | quote }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if or $v.postgresql.enabled $v.ollama.enabled }}
+      initContainers:
+        {{- if $v.postgresql.enabled }}
+        - name: wait-postgresql
+          image: {{ $appImage | quote }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until pg_isready -h {{ $name }}-postgresql -U postgres -d vedasila; do sleep 3; done
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+        {{- end }}
+        {{- if $v.ollama.enabled }}
+        - name: prepare-model
+          image: {{ $appImage | quote }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          env:
+            - name: OLLAMA_HOST
+              value: {{ $url | quote }}
+            - name: MODEL_REQUEST
+              value: {{ dict "model" $v.embedding.model "stream" false | toJson | replace "$" "$$" | quote }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              show() {
+                curl -sS --connect-timeout 5 --max-time 30 --retry 6 --retry-connrefused \
+                  -o /dev/null -w '%{http_code}' --json "$MODEL_REQUEST" "$OLLAMA_HOST/api/show"
+              }
+              status=$(show)
+              case "$status" in
+                200) exit 0 ;;
+                404) ;;
+                *) echo "Ollama model check failed: HTTP $status" >&2; exit 1 ;;
+              esac
+              curl -fsS --connect-timeout 5 --max-time 1500 -o /dev/null \
+                --json "$MODEL_REQUEST" "$OLLAMA_HOST/api/pull"
+              test "$(show)" = 200
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: vedasila
+          image: {{ $appImage | quote }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              : "${DATABASE_URL:?DATABASE_URL required}"
+              : "${MCP_API_KEY:?MCP_API_KEY required}"
+              exec /usr/local/bin/vedasila
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: {{ include "vedasila.credentials" . | quote }}
+          env:
+            - name: MCP_AUTH_DISABLED
+              value: "false"
+            {{- range $key, $value := $env }}
+            - name: {{ $key | quote }}
+              value: {{ $value | toString | replace "$" "$$" | quote }}
+            {{- end }}
+            {{- $keys := list "MCP_API_KEY" }}
+            {{- if $v.postgresql.enabled }}
+            - name: DATABASE_URL
+              value: "postgres://postgres@{{ $name }}-postgresql:5432/vedasila?sslmode=disable"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vedasila.credentials" $ | quote }}
+                  key: POSTGRES_PASSWORD
+            {{- else if $v.postgresql.externalUrl }}
+            - name: DATABASE_URL
+              value: {{ $v.postgresql.externalUrl | quote }}
+            {{- else }}
+            {{- $keys = append $keys "DATABASE_URL" }}
+            {{- end }}
+            {{- range $key := $keys }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vedasila.credentials" $ | quote }}
+                  key: {{ $key }}
+            {{- end }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 10"]
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 4
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            timeoutSeconds: 10
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          {{- if $cache }}
+          volumeMounts:
+            - name: cache
+              mountPath: /cache
+          {{- end }}
+      {{- if $cache }}
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-cache" $name) $v.existingClaim | quote }}
+      {{- end }}

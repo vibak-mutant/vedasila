@@ -6,6 +6,8 @@
 2. [Read a section through MCP](quickstart.md#read-a-section-through-mcp) and check it against the bundled handbook.
 3. [Connect your Git repository](quickstart.md#add-your-own-git-source).
 
+For Kubernetes, [install with Helm](../charts/vedasila/README.md).
+
 ## Find and verify answers
 
 - [Choose an MCP tool](search.md#choosing-a-tool) and [verify a result](sources.md#reading-a-search-result) at its indexed revision.

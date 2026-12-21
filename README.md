@@ -10,6 +10,22 @@ Your MCP client writes the answer. You can also search and read in a browser.
 
 [Documentation](docs/README.md) · [Quick start](docs/quickstart.md) · [MCP tools](docs/search.md) · [Operations](docs/operations.md)
 
+## Install on Kubernetes
+
+With Helm 3 and a default Kubernetes StorageClass, install the public chart:
+
+```sh
+helm upgrade --install vedasila oci://ghcr.io/vibak-mutant/charts/vedasila \
+  --version 0.3.1 --namespace vedasila --create-namespace \
+  --wait --timeout 30m
+kubectl -n vedasila port-forward svc/vs-vedasila 8000:8000
+```
+
+Connect your MCP client to `http://localhost:8000/mcp`. Retrieve the API key
+from the `vs-vedasila-credentials` Secret and configure it as `X-Api-Key`.
+The chart provisions PostgreSQL with pgvector, Ollama, and persistent volumes.
+See the [Helm guide](charts/vedasila/README.md) for external services and upgrades.
+
 ## Try it locally
 
 From the repository root, run this command with Docker Compose v2 or later.

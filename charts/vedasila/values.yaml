@@ -1,0 +1,73 @@
+image:
+  repository: ghcr.io/vibak-mutant/vedasila
+  # Clear digest to use tag (defaults to appVersion).
+  digest: sha256:6160ada62e860fd33f7d3031d10437fb91e433b3317563d3ded48f70be6376a9
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Empty: generate and retain credentials for a new bundled database.
+# Set a dedicated Secret name for external databases or existing PG volumes.
+existingSecret: ""
+# Change this after updating Secret contents to restart the pod.
+configRevision: "1"
+
+# Change the URL to a trusted repository before installing.
+repositories:
+  - name: handbook
+    source_type: git
+    url: https://github.com/vibak-mutant/vedasila.git
+    branch: main
+    path: docs
+    extensions: [".md"]
+
+# An existing claim takes precedence over automatic cache provisioning.
+existingClaim: ""
+cache:
+  enabled: true
+  size: 2Gi
+  storageClass: ""
+
+postgresql:
+  enabled: true
+  # External only. Leave empty to read DATABASE_URL from existingSecret.
+  # Example: postgres://app@db.example.org:5432/knowledge?sslmode=require
+  # Supply the password separately as PGPASSWORD in existingSecret.
+  externalUrl: ""
+  image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+  existingClaim: ""
+  size: 10Gi
+  storageClass: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+
+ollama:
+  enabled: true
+  image: ollama/ollama@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
+  existingClaim: ""
+  size: 5Gi
+  storageClass: ""
+  resources:
+    requests: {cpu: 500m, memory: 2Gi}
+
+embedding:
+  backend: ollama
+  # Required only when ollama.enabled is false.
+  url: ""
+  model: qwen3-embedding:0.6b
+  dimension: 1024
+webEnabled: false
+# Non-sensitive application settings only, for example GITLAB_URL.
+extraEnv: {}
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""
+  tlsSecret: ""
