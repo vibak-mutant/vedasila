@@ -1,0 +1,109 @@
+services:
+  credentials:
+    image: alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+    network_mode: none
+    command: ["sh", "/keys.sh"]
+    volumes:
+      - ./scripts/quickstart/keys.sh:/keys.sh:ro
+      - database-key:/run/database
+      - api-key:/run/api
+      - git-cache:/cache
+      - trust:/trust
+
+  db:
+    image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+    environment:
+      POSTGRES_DB: vedasila
+      POSTGRES_PASSWORD_FILE: /run/database/key
+    depends_on:
+      credentials:
+        condition: service_completed_successfully
+    volumes:
+      - database-key:/run/database:ro
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "vedasila"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+  ollama:
+    image: &ollama ollama/ollama@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
+    volumes:
+      - models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+  model:
+    image: *ollama
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3-embedding:0.6b}
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ['ollama show "$$OLLAMA_MODEL" >/dev/null 2>&1 || exec ollama pull "$$OLLAMA_MODEL"']
+
+  demo:
+    image: ghcr.io/vibak-mutant/vedasila-demo:1.0.0
+    depends_on:
+      credentials:
+        condition: service_completed_successfully
+    volumes:
+      - trust:/trust
+    healthcheck:
+      test: ["CMD", "git", "-c", "http.sslCAInfo=/trust/demo.pem", "ls-remote", "https://demo:8443/handbook.git", "HEAD"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+  vedasila:
+    image: ghcr.io/vibak-mutant/vedasila:1.0.0
+    depends_on:
+      credentials:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      model:
+        condition: service_completed_successfully
+      demo:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${VEDASILA_PORT:-8000}:8000"
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8000"
+      VEDASILA_WEB: "true"
+      REPOS_CONFIG: ${REPOS_CONFIG:-}
+      GIT_CACHE_DIR: /cache
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: http.https://demo:8443/.sslCAInfo
+      GIT_CONFIG_VALUE_0: /trust/demo.pem
+      EMBEDDER_BACKEND: ollama
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3-embedding:0.6b}
+      EMBEDDING_DIM: "${EMBEDDING_DIM:-1024}"
+      RERANK_ENABLED: "false"
+    volumes:
+      - database-key:/run/database:ro
+      - api-key:/run/api:ro
+      - trust:/trust:ro
+      - git-cache:/cache
+    entrypoint: ["/bin/sh", "/start.sh"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+
+volumes:
+  postgres:
+  models:
+  git-cache:
+  trust:
+  database-key:
+  api-key:

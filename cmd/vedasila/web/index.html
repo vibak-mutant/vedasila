@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Search · VedaSila</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header><strong><span>V</span> VedaSila</strong><button id="clear" type="button">Clear session</button></header>
+<main>
+<h1>Search documents</h1>
+<details open id="access"><summary>Connection</summary>
+<div class="row">
+<label>Authentication<select id="auth"><option value="X-Api-Key">API key</option><option value="Authorization">Bearer token</option><option value="">None</option></select></label>
+<label>Credential<input type="password" autocomplete="off" id="secret" placeholder="Held in this tab only"></label>
+</div></details>
+<form id="search">
+<div class="row">
+<label>Repository<input id="repo" placeholder="All accessible repositories"></label>
+<label>Collection<select id="scope">
+<option value="search_documents">Operational</option>
+<option value="search_research">Research</option>
+<option value="search_archive">Archive</option>
+<option value="search_all">All collections</option>
+</select></label></div>
+<div class="row"><input aria-label="Query" id="query" type="search" required placeholder="Search by topic or phrase">
+<button class="primary">Search</button></div>
+</form>
+<p id="status" role="status">Select a collection and enter a query.</p>
+<div id="warnings" role="alert"></div>
+<div class="panes"><div id="results"></div><article id="reader" hidden tabindex="-1"></article></div>
+</main>
+</body>
+</html>

@@ -1,0 +1,10 @@
+[
+  {"q":"assembly guide", "gold":["index"], "type":"title"},
+  {"q":"bracket alignment", "gold":["index"], "type":"concept"},
+  {"q":"calibration reference", "gold":["calibration"], "type":"title"},
+  {"q":"cobalt gauge", "gold":["calibration"], "type":"concept"},
+  {"q":"packing flap", "gold":["packing"], "type":"title"},
+  {"q":"amber sleeve", "gold":["packing"], "type":"concept"},
+  {"q":"telescope mirror grinding", "gold":[], "type":"missing"},
+  {"q":"qzzjvx", "gold":[], "type":"junk"}
+]

@@ -1,0 +1,6 @@
+prod: [prod, production]
+test: [test]
+current: [current, currently, today, now]
+proposal: [proposal, proposals]
+historical: [archive, archives, archived, historical]
+experiment: [benchmark, benchmarks, experiment, experiments]

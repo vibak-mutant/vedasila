@@ -1,0 +1,22 @@
+{
+  "demo": {
+    "api": "http://127.0.0.1:8000",
+    "canaries": [
+      {
+        "repo": "handbook",
+        "query": "assembly guide",
+        "path": "docs/index.md"
+      }
+    ],
+    "toc": {
+      "repo": "handbook",
+      "path": "docs/index.md",
+      "headings": [
+        "Assembly",
+        "Inspection"
+      ]
+    },
+    "allow_rerank_fallback": true,
+    "retry_embedding_timeout": true
+  }
+}

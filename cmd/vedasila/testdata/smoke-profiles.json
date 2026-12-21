@@ -1,0 +1,32 @@
+{
+  "extended": {
+    "api": "http://127.0.0.1:8000",
+    "metrics": "http://127.0.0.1:8000/metrics",
+    "freshness_repo": "catalog",
+    "canaries": [
+      {
+        "repo": "handbook",
+        "query": "assembly guide",
+        "path": "docs/index.md"
+      },
+      {
+        "repo": "catalog",
+        "query": "example component",
+        "path": "parts/widget.md"
+      }
+    ],
+    "document": {
+      "repo": "catalog",
+      "path": "parts/widget.md"
+    },
+    "toc": {
+      "repo": "handbook",
+      "path": "docs/index.md",
+      "headings": [
+        "Assembly",
+        "Inspection"
+      ]
+    },
+    "schedule_offset_minutes": 2
+  }
+}

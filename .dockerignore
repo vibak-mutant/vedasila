@@ -1,0 +1,17 @@
+# Local checkouts and Git metadata.
+.claude/
+.codex/
+.git
+.gitignore
+
+# Local release reviews and installation-specific inputs.
+private-release/
+docs/
+**/*_test.go
+**/testdata/
+
+# Local compose and secrets — never part of an image.
+docker-compose*.yml
+.env
+.env.*
+.secenv

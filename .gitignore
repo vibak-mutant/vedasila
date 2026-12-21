@@ -1,0 +1,4 @@
+/vedasila
+.env
+.env.*
+!.env.example
