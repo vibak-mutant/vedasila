@@ -134,9 +134,14 @@ func gitRun(ctx context.Context, directory string, env []string, input []byte, s
 	cmd := exec.CommandContext(ctx, "git", append(opts, args...)...)
 	cmd.WaitDelay = 2 * time.Second
 	configureGitCancellation(cmd)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1",
-		"GIT_ALLOW_PROTOCOL=https:ssh", "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes")
-	cmd.Env = append(cmd.Env, env...)
+	environment, cleanup, err := gitEnvironment(remoteOf(directory, args), "GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1",
+		"GIT_ALLOW_PROTOCOL=https:ssh",
+		"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no")
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	cmd.Env = append(environment, env...)
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stdout = stdout
 	if err := cmd.Run(); err != nil {
@@ -147,6 +152,22 @@ func gitRun(ctx context.Context, directory string, env []string, input []byte, s
 		return fmt.Errorf("git %s failed", args[0])
 	}
 	return nil
+}
+
+// partialRemotes names the server of a clone which fetches missing files by
+// itself, so that commands which name no address are still known to reach it.
+var partialRemotes sync.Map // directory -> URL
+
+// remoteOf is the server which a command can reach.
+func remoteOf(directory string, args []string) string {
+	for _, a := range args {
+		if strings.HasPrefix(a, "https://") || strings.HasPrefix(a, "ssh://") {
+			return a
+		}
+	}
+	remote, _ := partialRemotes.Load(directory)
+	s, _ := remote.(string)
+	return s
 }
 
 // gitClone serializes access to one clone directory. The clone is bare, of

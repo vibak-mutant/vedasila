@@ -9,7 +9,15 @@
 {{- $url = printf "http://%s-ollama:11434" $name -}}
 {{- else if not $url }}{{ fail "External embedding requires embedding.url" }}{{ end -}}
 {{- if and $v.image.digest $v.image.tag }}{{ fail "Choose image.digest or image.tag, not both" }}{{ end -}}
-{{- if not $v.repositories }}{{ fail "Supply at least one repository" }}{{ end -}}
+{{- /* An empty list starts an installation whose first repository is added in the web
+interface. 1.0.0 and 1.1.0 cannot do that and would never become ready. Keep their
+digests and tags listed here when the chart pins a later release. */}}
+{{- if not $v.repositories }}
+{{- $digest := toString (default "" $v.image.digest) }}
+{{- $tag := toString (default .Chart.AppVersion $v.image.tag) }}
+{{- $old := list "sha256:6160ada62e860fd33f7d3031d10437fb91e433b3317563d3ded48f70be6376a9" "sha256:37c2ff4a74e2b89879e8fcbc3098f5e2ef3469833bd96640c45ffac46dfa7aea" }}
+{{- if or (has $digest $old) (and (not $digest) (has $tag (list "1.0.0" "1.1.0"))) }}{{ fail "Supply at least one repository: this image cannot start without one" }}{{ end }}
+{{- end -}}
 {{- $sshSecret := $v.ssh.existingSecret -}}
 {{- if and $sshSecret (eq $sshSecret (include "vedasila.credentials" .)) }}{{ fail "Use a dedicated Secret for ssh.existingSecret: every entry of the credentials Secret becomes an environment variable" }}{{ end -}}
 {{- range $repo := $v.repositories }}

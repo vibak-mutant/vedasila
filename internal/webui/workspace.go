@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vibak-mutant/vedasila/internal/catalog"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
 )
 
@@ -22,6 +23,20 @@ type workspace struct {
 	ID, Name string
 	Repos    []indexer.RepoConfig // in their order, the first opens the workspace
 	order    int
+	// unnamed marks the built-in workspace without a name of its own, and legacy
+	// that of an installation without configured workspaces, whose browsers keep
+	// favourites and history without the name of a workspace.
+	unnamed, legacy bool
+}
+
+// localize gives the unnamed workspaces the name of the language of the reader.
+func localize(list []workspace, t dictionary) []workspace {
+	for i := range list {
+		if list[i].unnamed {
+			list[i].Name = t["workspace_default"]
+		}
+	}
+	return list
 }
 
 func workspaceURL(id string) string { return "/ui/w/" + url.PathEscape(id) + "/" }
@@ -60,7 +75,8 @@ func (h *Handler) workspaces() []workspace {
 		if !known {
 			i = len(out)
 			at[repo.WorkspaceID] = i
-			out = append(out, workspace{ID: repo.WorkspaceID, Name: cmp.Or(repo.WorkspaceName, repo.WorkspaceID), order: repo.WorkspaceOrder})
+			out = append(out, workspace{ID: repo.WorkspaceID, Name: cmp.Or(repo.WorkspaceName, repo.WorkspaceID), order: repo.WorkspaceOrder,
+				unnamed: repo.WorkspaceUnnamed, legacy: repo.SharedIndex})
 		}
 		out[i].Repos = append(out[i].Repos, repo)
 	}
@@ -107,13 +123,26 @@ func (data *view) enter(list []workspace, ws *workspace) {
 	if len(list) == 0 {
 		return
 	}
+	// Without configured workspaces the built-in one keeps the lists of the
+	// browser where they were, also once there are others.
+	legacy := func(ws workspace) bool { return ws.legacy && ws.ID == catalog.DefaultID }
 	if len(list) == 1 {
 		// The only workspace needs no switcher and no name.
-		data.Shelf = &list[0].ID
+		if !legacy(list[0]) {
+			data.Shelf = &list[0].ID
+		}
 		return
 	}
+	localize(list, data.T)
+	if ws != nil && ws.unnamed {
+		ws.Name = data.T["workspace_default"]
+	}
 	data.Workspaces, data.Workspace, data.Shelf = list, ws, new(string)
-	if ws != nil {
+	switch {
+	case ws == nil:
+	case legacy(*ws):
+		data.Shelf = nil
+	default:
 		*data.Shelf = ws.ID
 	}
 }
@@ -121,6 +150,9 @@ func (data *view) enter(list []workspace, ws *workspace) {
 // openWorkspace leads to the main page of a workspace.
 func (h *Handler) openWorkspace(w http.ResponseWriter, r *http.Request) {
 	ws := workspaceByID(h.workspaces(), r.PathValue("workspace"))
+	if ws == nil && h.manager != nil && h.manager.Refresh(r.Context()) == nil {
+		ws = workspaceByID(h.workspaces(), r.PathValue("workspace"))
+	}
 	if ws == nil {
 		h.missing(w, r)
 		return

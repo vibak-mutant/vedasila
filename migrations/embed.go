@@ -32,6 +32,15 @@ var (
 	SourceBindingsDown string
 )
 
+// CatalogUp creates the catalog of workspaces and sources, and CatalogDown
+// removes it.
+var (
+	//go:embed catalog.up.sql
+	CatalogUp string
+	//go:embed catalog.down.sql
+	CatalogDown string
+)
+
 // InitialUp renders only the numeric dimension. PostgreSQL cannot bind a
 // parameter for the type modifier in vector(N).
 func InitialUp(dim int) (string, error) {

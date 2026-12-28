@@ -85,7 +85,17 @@ type RepoConfig struct {
 	WorkspaceName  string `json:"-"`
 	WorkspaceOrder int    `json:"-"`
 	SourceOrder    int    `json:"-"`
+	// WorkspaceUnnamed marks the built-in workspace which nobody has named: the
+	// web interface shows it in the language of the reader.
+	WorkspaceUnnamed bool `json:"-"`
+	// SharedIndex keeps the rules of the index which an installation without
+	// configured workspaces had: rows of the source are not bound to its
+	// workspace, so that an upgrade hides and removes nothing.
+	SharedIndex bool `json:"-"`
 }
+
+// Isolated reports whether the index of the source is bound to its workspace.
+func (r RepoConfig) Isolated() bool { return r.WorkspaceID != "" && !r.SharedIndex }
 
 // IsAtlas returns true if this source is an Atlas API source.
 func (r RepoConfig) IsAtlas() bool {
@@ -327,20 +337,39 @@ type atlasDocCache struct {
 
 // Indexer handles repository indexing from Git and the Atlas API.
 type Indexer struct {
-	embedder     docEmbedder
-	store        store.VectorStore
-	sources      map[string]sourceDefinition
-	repos        []RepoConfig
-	mu           sync.Mutex               // guards indexing and dirty
-	indexing     map[string]bool          // repo -> a run holds the in-process lock
-	dirty        map[string]bool          // repo -> RequestReindex arrived while a run held the lock
-	atlasClients map[string]*atlas.Client // cached Atlas API clients by repo name
+	embedder docEmbedder
+	store    store.VectorStore
+	sources  map[string]sourceDefinition
+	// snapshot holds the sources. See catalog.go.
+	snapshot  atomic.Pointer[[]RepoConfig]
+	catalogMu sync.Mutex // serialises AddSources and the start and stop of polling
+	polls     *polling
+	// PollObserver learns how each completed pass of a source went: the code of
+	// its failure, or nothing. Set it before polling starts.
+	PollObserver func(ctx context.Context, repo RepoConfig, code string)
+	// ConfirmCatalog records the rebuild after the given clear while the list of
+	// sources cannot change, and only if read names every source of it. Without it
+	// the sources of the indexer are all there are. Set it before polling starts.
+	ConfirmCatalog func(ctx context.Context, read []string, cleared int64, index store.ClearMarker) error
+	// RefreshSources looks for sources which this process does not know yet.
+	// Callers use it before they refuse an unknown name. It may be nil.
+	RefreshSources func(context.Context)
+	mu             sync.Mutex               // guards indexing and dirty
+	indexing       map[string]bool          // repo -> a run holds the in-process lock
+	dirty          map[string]bool          // repo -> RequestReindex arrived while a run held the lock
+	atlasClients   map[string]*atlas.Client // cached Atlas API clients by repo name
 	// Protected by mu. Published maps are immutable and process-local.
 	publicFiles map[string]publicConfirmation
 
 	claimed sync.Map // repo -> this process has bound the source to its Workspace
 	reading sync.Map // repo -> a pass of this process may be reading its files
 	passed  sync.Map // repo -> a first pass has ended, here or earlier
+
+	// For readiness where an empty index is allowed, see UpdateReadiness.
+	emptyIsReady bool
+	readinessMu  sync.Mutex    // orders UpdateReadiness with ClearIndex
+	succeeded    sync.Map      // repo -> last clear before its last pass, if successful
+	emptyCheck   time.Duration // see confirmEmptyIndex, zero is the default
 
 	atlasMu    sync.Mutex
 	atlasCache map[string]atlasDocCache // repo name -> last rendered document set
@@ -371,7 +400,6 @@ func New(emb *embedder.Embedder, st store.VectorStore, repos []RepoConfig) *Inde
 	idx := &Indexer{
 		store:        st,
 		sources:      sourceRegistry(),
-		repos:        repos,
 		indexing:     make(map[string]bool),
 		dirty:        make(map[string]bool),
 		atlasClients: ac,
@@ -381,18 +409,19 @@ func New(emb *embedder.Embedder, st store.VectorStore, repos []RepoConfig) *Inde
 	if emb != nil {
 		idx.embedder = emb
 	}
-	idx.pinSources()
+	idx.publish(slices.Clone(repos))
+	idx.pin(idx.list())
 	return idx
 }
 
-// Repos returns a copy of the configured repositories.
+// Repos returns a copy of the sources.
 func (idx *Indexer) Repos() []RepoConfig {
-	return append([]RepoConfig(nil), idx.repos...)
+	return append([]RepoConfig(nil), idx.list()...)
 }
 
 // FindRepo returns a repo config by name.
 func (idx *Indexer) FindRepo(name string) (RepoConfig, bool) {
-	for _, r := range idx.repos {
+	for _, r := range idx.list() {
 		if r.Name == name {
 			return r, true
 		}
@@ -576,11 +605,13 @@ func (idx *Indexer) runHoldingLock(ctx context.Context, repo RepoConfig, force, 
 // runOnce performs one pass while the in-process lock is held.
 func (idx *Indexer) runOnce(ctx context.Context, repo RepoConfig, force, waitForPeer bool) Result {
 	start := time.Now()
+	since := idx.lastClear(ctx)
 	idx.clearDirty(repo.Name)
 	lock, res, ok := idx.lockPeer(ctx, repo.Name, waitForPeer)
 	if !ok {
 		idx.observeSourcePoll(ctx, repo.Name, start, &res, nil)
 		if res.Err != nil {
+			idx.succeeded.Delete(repo.Name)
 			idx.mu.Lock()
 			if last, public := idx.publicFiles[repo.Name]; public {
 				last.available = false
@@ -616,8 +647,17 @@ func (idx *Indexer) runOnce(ctx context.Context, repo RepoConfig, force, waitFor
 		}
 	}
 	idx.observeSourcePoll(ctx, repo.Name, start, &res, lock.record)
+	if res.Err == nil && ctx.Err() == nil {
+		idx.succeeded.Store(repo.Name, since)
+		idx.confirmRebuilt(ctx, since)
+	} else {
+		idx.succeeded.Delete(repo.Name)
+	}
 	if ctx.Err() == nil {
 		idx.passed.Store(repo.Name, true)
+		if idx.PollObserver != nil {
+			idx.PollObserver(ctx, repo, FailureCode(res.Err))
+		}
 	}
 	if public {
 		last.available = ctx.Err() == nil && res.Err == nil && res.publicFiles != nil
@@ -706,7 +746,7 @@ func (idx *Indexer) syncFiles(ctx context.Context, repo RepoConfig, source fileS
 		err = ctx.Err()
 	}
 	if err != nil {
-		return Result{Message: fmt.Sprintf("failed to list tree: %v", err), Repo: repo.Name, Err: fmt.Errorf("list tree: %w", err)}
+		return Result{Message: fmt.Sprintf("failed to list tree: %v", err), Repo: repo.Name, Err: fmt.Errorf("%w: %w", errListTree, err)}
 	}
 
 	// Without tracking every file would look new: a full pass through the
@@ -1930,72 +1970,80 @@ func intVal(v interface{}) int {
 	}
 }
 
-// StartPolling launches background goroutines that periodically index each repo.
-// It updates the shared index readiness flag and returns a shutdown join.
-func (idx *Indexer) StartPolling(ctx context.Context, ready *atomic.Bool) (wait func()) {
-	var wg sync.WaitGroup
-	idx.initializeSourceMetrics()
-	wg.Go(func() { idx.runSourceMetricsUpdater(ctx) })
+// AllowEmptyIndex lets an installation without a configured source be ready
+// with nothing to search, once every source was read. Call it before polling.
+func (idx *Indexer) AllowEmptyIndex() { idx.emptyIsReady = true }
 
-	// Check store once before spawning goroutines to avoid N redundant queries.
-	searchable, err := idx.store.HasSearchableRows(ctx)
-	switch {
-	case err != nil:
-		slog.Warn("index check failed, readiness waits for the first successful index", "error", err)
-	case searchable:
-		ready.Store(true)
-		slog.Info("existing search index available")
+// ClearIndex empties the index with clear and then lets reset withdraw
+// readiness. UpdateReadiness waits meanwhile, so that nothing it saw before can
+// count afterwards.
+func (idx *Indexer) ClearIndex(ctx context.Context, clear func() error, reset func()) error {
+	idx.readinessMu.Lock()
+	defer idx.readinessMu.Unlock()
+	if err := clear(); err != nil {
+		return err
 	}
+	reset()
+	// Without a source there is nothing to read again.
+	if len(idx.list()) == 0 {
+		idx.confirmRebuilt(ctx, idx.lastClear(ctx))
+	}
+	return nil
+}
 
-	for _, repo := range idx.repos {
-		if repo.IsGit() {
-			wg.Go(func() { idx.keepGitClone(ctx, repo) })
+// lastClear is the number a pass which starts now can confirm, or -1.
+func (idx *Indexer) lastClear(ctx context.Context) int64 {
+	if !idx.emptyIsReady {
+		return -1
+	}
+	cleared, _, err := idx.store.ClearState(ctx)
+	if err != nil {
+		slog.Warn("index clear state unavailable", "error", err)
+		return -1
+	}
+	return cleared
+}
+
+// confirmRebuilt tells all instances that every source has been read after the
+// given clear, if the last pass of each in this process did so. The sources of
+// this process may lag behind, so ConfirmCatalog decides what every source is.
+func (idx *Indexer) confirmRebuilt(ctx context.Context, cleared int64) {
+	if cleared <= 0 {
+		return
+	}
+	if _, rebuilt, err := idx.store.ClearState(ctx); err == nil && rebuilt >= cleared {
+		return
+	}
+	var read []string
+	for _, repo := range idx.list() {
+		if since, ok := idx.succeeded.Load(repo.Name); !ok || since != cleared {
+			return
 		}
-		wg.Add(1)
-		go func(r RepoConfig) {
-			defer wg.Done()
-
-			// Initial index.
-			slog.Info("starting initial index", "repo", r.Name)
-			result := idx.pollRepo(ctx, r, ready)
-			slog.Info("initial index done", "repo", r.Name, "message", result.Message,
-				"files", result.ProcessedFiles, "chunks", result.TotalChunks)
-
-			idx.UpdateReadiness(ctx, ready, result)
-
-			// Periodic polling.
-			interval := r.ParseInterval()
-			ticker := time.NewTicker(interval)
-			defer ticker.Stop()
-
-			for {
-				select {
-				case <-ticker.C:
-					res := idx.pollRepo(ctx, r, ready)
-					if res.TotalChunks > 0 || res.ProcessedFiles > 0 {
-						slog.Info("poll index done", "repo", r.Name, "message", res.Message,
-							"files", res.ProcessedFiles, "chunks", res.TotalChunks)
-					}
-					idx.UpdateReadiness(ctx, ready, res)
-				case <-ctx.Done():
-					return
-				}
-			}
-		}(repo)
+		read = append(read, repo.Name)
 	}
-
-	return wg.Wait
+	var err error
+	if idx.ConfirmCatalog != nil {
+		err = idx.ConfirmCatalog(ctx, read, cleared, idx.store)
+	} else {
+		err = idx.store.MarkRebuilt(ctx, cleared)
+	}
+	if err != nil {
+		slog.Warn("index clear state not recorded", "error", err)
+	}
 }
 
 // UpdateReadiness restores readiness after a poll or maintenance pass leaves
 // usable chunks. Query the store because a concurrent clear can retire the
 // chunks reported by the pass, and a peer may also have populated the index.
+// Where an empty index is allowed, having read every source is enough.
 func (idx *Indexer) UpdateReadiness(ctx context.Context, ready *atomic.Bool, result Result) {
 	if ready.Load() || result.Locked || (result.Err != nil && result.TotalChunks == 0) {
 		return
 	}
-	searchable, err := idx.store.HasSearchableRows(ctx)
-	if err == nil && searchable && ready.CompareAndSwap(false, true) {
+	idx.readinessMu.Lock()
+	defer idx.readinessMu.Unlock()
+	usable, err := store.Usable(ctx, idx.store, idx.emptyIsReady)
+	if err == nil && usable && ready.CompareAndSwap(false, true) {
 		slog.Info("search index available", "repo", result.Repo)
 	}
 }
@@ -2254,6 +2302,30 @@ func (idx *Indexer) indexAtlasDocuments(ctx context.Context, repo RepoConfig, co
 		Repo:           repo.Name,
 		ProcessedFiles: len(atlasDocs),
 		TotalChunks:    len(embedded),
+	}
+}
+
+var errListTree = errors.New("list tree")
+
+// The codes which FailureCode gives.
+const (
+	FailureFolder = "folder_missing"
+	FailureGit    = "unreachable"
+	FailureIndex  = "index_failed"
+)
+
+// FailureCode names the failure of a pass without any of its text, which can
+// hold addresses and credentials. It is empty for a successful pass.
+func FailureCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errGitPathAbsent):
+		return FailureFolder
+	case errors.Is(err, errListTree):
+		return FailureGit
+	default:
+		return FailureIndex
 	}
 }
 

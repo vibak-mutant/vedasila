@@ -57,6 +57,23 @@ func (s *Service) CanEdit(owner Owner) bool {
 	return owner.Issuer == s.issuer && ValidSubject(owner.Subject) && slices.Contains(s.editors, owner.Subject)
 }
 
+// CheckEditor confirms that an account may change now what keys with ScopeEdit
+// may change: it is listed as an editor and the directory accepts it. The errors
+// are ErrDenied and ErrUnavailable.
+func (s *Service) CheckEditor(ctx context.Context, owner Owner) error {
+	if !s.CanEdit(owner) {
+		return ErrDenied
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	if err := s.directory.Check(ctx, owner.Subject); errors.Is(err, ErrDenied) {
+		return ErrDenied
+	} else if err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
 // permits reports whether an account may hold a key with these scopes.
 func (s *Service) permits(owner Owner, scopes []Scope) bool {
 	return !slices.Contains(scopes, ScopeEdit) || s.CanEdit(owner)
@@ -132,7 +149,7 @@ type Request struct {
 
 // Valid reports whether the name, the lifetime and the scopes are within bounds.
 func (r Request) Valid() bool {
-	if !validName(r.Name) || r.Days < 1 || r.Days > MaxDays || len(r.Scopes) == 0 || r.RequestID == "" {
+	if !validName(r.Name) || r.Days < 0 || r.Days > MaxDays || len(r.Scopes) == 0 || r.RequestID == "" {
 		return false
 	}
 	for i, scope := range r.Scopes {

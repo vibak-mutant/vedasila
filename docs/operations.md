@@ -77,6 +77,12 @@ answers HTTP 503 for the failed source and for every request that includes it,
 until the next successful poll of that source. An unusable database or an empty
 search index make `/readyz` answer 503 as before.
 
+An installation without configured sources may serve an empty index. After
+`clear_index` every replica which shares the database answers 503 while the
+index has no rows, until one of them has read all its sources in passes which
+started after the last clear. Replicas of an earlier release neither count a
+clear nor look at it.
+
 Readiness therefore does not report such a failure. Alert on an increase of
 `mcp_kb_source_poll_errors_total` and on the age of
 `mcp_kb_source_last_success_timestamp_seconds`. The log has a
@@ -183,6 +189,15 @@ this step. An unsupported newer schema version stops startup.
 [Personal access keys](personal-keys.md#operate) add a table of their own when
 they are first switched on, under the same lock and without a new schema version.
 Earlier releases ignore it and refuse the keys.
+
+The [catalog of workspaces](workspaces.md#added-workspaces-and-the-configuration)
+adds two tables in the same way, `catalog_workspaces` and `catalog_sources`.
+Workspaces added in the web interface exist only there, so restore them with the
+database. Releases up to 1.1.0 ignore the tables and do not serve those
+workspaces; see [roll back](workspaces.md#roll-back). The catalog holds no
+repository credential. A running replica keeps the workspaces it knows when the
+database cannot be read. Without PostgreSQL the catalog is in memory and nobody
+can add a workspace.
 
 Keep the embedding model and dimensions unchanged during an upgrade. Changing
 either can clear the vector index and trigger a full rebuild. For an application

@@ -100,8 +100,9 @@ func TestProfileIssuesAndRevokes(t *testing.T) {
 	_, page := b.get(oidcPage)
 	shows(t, page, `<a href="/ui/profile">Profile</a>`)
 	form := b.form()
+	form.Set("days", "0")
 	_, page = b.get(profilePath)
-	shows(t, page, "You have no keys yet.", `value="30"`, `max="365"`, `value="search" checked`, `value="read" checked`)
+	shows(t, page, "You have no keys yet.", `value="0"`, `max="365"`, `value="search" checked`, `value="read" checked`)
 
 	res, page := b.create(form)
 	shown := shownKey.FindStringSubmatch(page)
@@ -124,7 +125,7 @@ func TestProfileIssuesAndRevokes(t *testing.T) {
 	shows(t, page, "This form has already created a key.")
 	_, page = b.get(profilePath)
 	hides(t, page, token, token[len(token)-64:], "new-key")
-	shows(t, page, "laptop", "vedasila_pat_"+id+"…", "Search, Reading", `action="/ui/profile/keys/`+id+`/revoke"`)
+	shows(t, page, "laptop", "vedasila_pat_"+id+"…", "Search, Reading", "No expiration", `action="/ui/profile/keys/`+id+`/revoke"`)
 	shows(t, page, `State: </span>active</span>`, `aria-label="Revoke: laptop"`)
 	hides(t, page, "<table")
 	if strings.Count(page, "<strong>laptop</strong>") != 1 {
@@ -168,6 +169,7 @@ func TestProfileFormRefusals(t *testing.T) {
 	} {
 		s.restart(nil) // each case has the limit of attempts to itself
 		form := b.form()
+		form.Set("days", "0")
 		form.Set(tc.field, tc.value)
 		res, body := b.create(form)
 		if res.StatusCode != tc.status || shownKey.MatchString(body) {
@@ -177,7 +179,7 @@ func TestProfileFormRefusals(t *testing.T) {
 	}
 	form := b.form()
 	form.Set("name", `<b>"x"`)
-	form.Set("days", "0")
+	form.Set("days", "invalid")
 	_, body := b.create(form)
 	shows(t, body, `value="`+html.EscapeString(`<b>"x"`)+`"`)
 	hides(t, body, `<b>"x"`)

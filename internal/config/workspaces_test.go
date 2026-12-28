@@ -54,16 +54,27 @@ func TestWorkspacesAssignEverySource(t *testing.T) {
 	}
 }
 
-func TestWithoutWorkspacesNothingIsAssigned(t *testing.T) {
+func TestWithoutAListEverySourceIsInTheDefaultWorkspace(t *testing.T) {
 	// Overlapping sources were always allowed and still are.
-	cfg, err := loadWorkspaces(t, `[{"name":"a","url":"https://git.example.org/a.git","branch":"main"},
-		{"name":"b","url":"https://git.example.org/a.git","branch":"main","path":"docs"}]`, " ")
-	if err != nil {
-		t.Fatal(err)
+	for _, list := range []string{" ", "[]", "null"} {
+		cfg, err := loadWorkspaces(t, `[{"name":"a","url":"https://git.example.org/a.git","branch":"main"},
+			{"name":"b","url":"https://git.example.org/a.git","branch":"main","path":"docs"}]`, list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range cfg.Repos {
+			if r.WorkspaceID != "default" || r.WorkspaceName != "Default" || !r.WorkspaceUnnamed ||
+				r.SourceOrder != i || r.Isolated() || r.ClientRoot != "" || r.RemoteID != "" {
+				t.Errorf("%q: %+v", list, r)
+			}
+		}
 	}
-	for _, r := range cfg.Repos {
-		if r.WorkspaceID != "" || r.WorkspaceName != "" || r.ClientRoot != "" || r.RemoteID != "" {
-			t.Errorf("%+v", r)
+}
+
+func TestAnInstallationCanStartWithoutRepositories(t *testing.T) {
+	for _, repos := range []string{"", "[]"} {
+		if cfg, err := loadWorkspaces(t, repos, ""); err != nil || len(cfg.Repos) != 0 {
+			t.Errorf("%q: %v", repos, err)
 		}
 	}
 }
@@ -79,9 +90,8 @@ func TestWorkspacesRejected(t *testing.T) {
 		"not a list":                  {one, `{"id":"a"}`, "not a valid list"},
 		"unknown field":               {one, `[{"id":"a","name":"A","source":["a"]}]`, "unknown field"},
 		"trailing data":               {one, `[{"id":"a","name":"A","sources":["a"]}] []`, "data after"},
-		"empty list":                  {one, `[]`, "lists no workspace"},
-		"null":                        {one, `null`, "lists no workspace"},
 		"no id":                       {one, `[{"name":"A","sources":["a"]}]`, "id"},
+		"reserved source name":        {`[{"name":"\u001fconfigured:a","url":"https://git.example.org/a.git","branch":"main"}]`, "", "reserved prefix"},
 		"unsafe id":                   {one, `[{"id":"a/b","name":"A","sources":["a"]}]`, "id"},
 		"upper case id":               {one, `[{"id":"A","name":"A","sources":["a"]}]`, "id"},
 		"no name":                     {one, `[{"id":"a","sources":["a"]}]`, "name must"},

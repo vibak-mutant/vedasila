@@ -16,7 +16,7 @@ With Helm 3 and a default Kubernetes StorageClass, install the public chart:
 
 ```sh
 helm upgrade --install vedasila oci://ghcr.io/vibak-mutant/charts/vedasila \
-  --version 0.4.0 --namespace vedasila --create-namespace \
+  --version 0.5.0 --namespace vedasila --create-namespace \
   --wait --timeout 30m
 kubectl -n vedasila port-forward svc/vs-vedasila 8000:8000
 ```
@@ -92,8 +92,11 @@ To keep the demo alongside your source, use the
 One installation can hold the documentation of several clients. A workspace per
 client gives each its own tree and search, from a dedicated repository, a
 directory of a shared one or both. Workspaces separate the work, not the access:
-every reader sees all of them and every editing key can edit all of them. See
-[workspaces](docs/workspaces.md).
+every reader sees all of them and every editing key can edit all of them.
+Accounts which may edit can add a workspace in the web interface with a name, a
+Git URL, a branch and a folder, without a change of the configuration or a
+restart. An installation can also start without a repository and connect the
+first one there. See [workspaces](docs/workspaces.md).
 
 ## Let agents edit
 
@@ -105,7 +108,7 @@ overwrites a newer change. A section edit is applied to the current file and
 keeps changes made to other sections.
 Give the source a [credential with write access](docs/configuration.md#write-access)
 and see [writing to a Git source](docs/sources.md#writing-to-a-git-source).
-Personal access keys do not follow this switch: they edit only for
+Personal access keys can be issued without an expiration date. They do not follow this switch: they edit only for
 [accounts which you list](docs/personal-keys.md#let-chosen-accounts-edit).
 
 ## How it works

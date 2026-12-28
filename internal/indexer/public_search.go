@@ -36,7 +36,7 @@ func (idx *Indexer) isPublicSource(name string) bool {
 func (idx *Indexer) PublicSearchReady() bool {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
-	for _, repo := range idx.repos {
+	for _, repo := range idx.list() {
 		if confirmation, enabled := idx.publicFiles[repo.Name]; enabled && !repo.IsAtlas() && confirmation.files == nil {
 			return false
 		}

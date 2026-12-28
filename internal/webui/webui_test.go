@@ -294,7 +294,7 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 	// The pages have no inline script, style or handler for the policy to block.
 	body := b.get("/ui/r/handbook/index.md").Body.String()
-	lacks(t, body, "<style", "style=", "onclick", "<script>", "//cdn", "https://")
+	lacks(t, strings.ReplaceAll(body, githubURL, ""), "<style", "style=", "onclick", "<script>", "//cdn", "https://")
 	// Assets are public and revalidated.
 	b.cookie = nil
 	first := b.get("/ui/static/ui.js")

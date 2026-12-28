@@ -110,7 +110,12 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	}), probeTimeout, "timeout"))
-	readiness := http.TimeoutHandler(readinessHandler(&ready, &readyStore, publicReady), probeTimeout, "timeout")
+	var started atomic.Bool // of an installation without a configured source
+	var emptyStarted []*atomic.Bool
+	if len(cfg.Repos) == 0 {
+		emptyStarted = append(emptyStarted, &started)
+	}
+	readiness := http.TimeoutHandler(readinessHandler(&ready, &readyStore, publicReady, emptyStarted...), probeTimeout, "timeout")
 	mux.Handle("GET /ready", readiness)
 	mux.Handle("GET /readyz", readiness) // probe path used by the manifests
 	mux.Handle("GET /metrics", promhttp.Handler())
@@ -219,6 +224,7 @@ func main() {
 
 	// Initialize store.
 	var st store.VectorStore
+	var aliased *store.Aliased    // nil without PostgreSQL
 	var keys *personalkey.Service // nil unless switched on, which requires PostgreSQL
 	if pgPool != nil {
 		pool := pgPool
@@ -254,7 +260,8 @@ func main() {
 		// During a rolling update the old pod must not refill the wiped index
 		// with vectors of the previous model; pinning makes it refuse to.
 		pgStore.PinEmbeddingModel(cfg.OllamaModel, cfg.EmbeddingDim)
-		st = pgStore
+		aliased = store.NewAliased(pgStore)
+		st = aliased
 		readyStore.Store(pgStore)
 		slog.Info("using pgvector store")
 	} else {
@@ -321,13 +328,41 @@ func main() {
 			break
 		}
 	}
-	if !hasDefaultRepo && len(cfg.Repos) > 0 && !hasWorkspaces(cfg.Repos) {
+	if !hasDefaultRepo && len(cfg.Repos) > 1 && !namesWorkspaces(cfg.Repos) {
 		slog.Warn("default repo 'knowledge-base' not found in REPOS_CONFIG — get_document tool requires explicit repo parameter")
 	}
 
+	// The catalog holds the configured workspaces and those of the web
+	// interface. Its sources are those of the indexer.
+	var catalogStore store.CatalogStore = store.NewMemoryCatalog()
+	if pgPool != nil {
+		if err := store.MigrateCatalog(sigCtx, pgPool); err != nil {
+			slog.Error("failed to migrate the workspace catalog", "reason", lookupFailure(err))
+			os.Exit(1)
+		}
+		catalogStore = store.NewPgCatalog(pgPool)
+	}
+	// Before any use of a repository which the web interface added.
+	if err := indexer.LimitCredentials(cfg.Repos); err != nil {
+		slog.Error("failed to init Git", "error", err)
+		os.Exit(1)
+	}
+	workspaceCatalog := newCatalog(cfg, catalogStore, keys)
+	sources, err := workspaceCatalog.Start(sigCtx)
+	if err != nil {
+		slog.Error("failed to read the workspace catalog", "reason", lookupFailure(err))
+		os.Exit(1)
+	}
+	if aliased != nil {
+		// Before the first use of a source by name.
+		aliased.SetAliases(workspaceCatalog.TakenNames())
+	}
+	indexer.RemoveAbandonedProbes()
+
 	// Initialize indexer.
-	idx := indexer.New(emb, st, cfg.Repos)
+	idx := indexer.New(emb, st, sources)
 	idx.ConfigurePublicSearch(cfg.PublicSearchRepos)
+	connectCatalog(workspaceCatalog, idx)
 	logWorkspaces(cfg, idx)
 	idx.ContextualEnrichment = cfg.ContextualEnrichment
 	idx.CommitAuthor = indexer.Signature{Name: cfg.CommitAuthorName, Email: cfg.CommitAuthorEmail}
@@ -335,7 +370,7 @@ func main() {
 
 	// Reindexes triggered by writes, webhooks, index_documents and clear_index
 	// run on bgCtx and are joined on shutdown.
-	rx := &reindexer{ctx: bgCtx, idx: idx, ready: &ready}
+	rx := &reindexer{ctx: bgCtx, idx: idx, ready: &ready, emptyIsReady: len(cfg.Repos) == 0}
 
 	authenticator, err := mountMCP(sigCtx, streamsCtx, mux, cfg, keys, searcher, idx, rx)
 	if err != nil {
@@ -343,7 +378,7 @@ func main() {
 		os.Exit(1)
 	}
 	if cfg.Web {
-		if err := registerWeb(mux, cfg, authenticator, idx, webSearch{searcher: searcher, idx: idx}, keys); err != nil {
+		if err := registerWeb(mux, cfg, authenticator, idx, webSearch{searcher: searcher, idx: idx}, keys, workspaceCatalog); err != nil {
 			slog.Error("failed to init web interface", "error", err)
 			os.Exit(1)
 		}
@@ -446,11 +481,22 @@ func main() {
 
 		// Periodic gauge updater for heading-index observability.
 		// Not in headingWorkerWg — read-only Stats query, safe to abandon on shutdown.
-		go indexer.RunHeadingMetricsUpdater(bgCtx, st, idx.Repos())
+		go indexer.RunHeadingMetricsUpdater(bgCtx, st, idx.Repos)
 	}
 
 	// Background polling for all repos.
+	if len(cfg.Repos) == 0 {
+		idx.AllowEmptyIndex()
+	}
 	waitPolling := idx.StartPolling(bgCtx, &ready)
+	// Nothing has to be indexed before an installation without a configured
+	// source can serve: its first one is added in the web interface.
+	if len(cfg.Repos) == 0 {
+		ready.Store(true)
+		started.Store(true)
+	}
+	// Workspaces which other replicas add appear here.
+	headingWorkerWg.Go(func() { workspaceCatalog.Run(bgCtx) })
 	// Reuse this process's authenticated loopback connection. No other Pod
 	// needs access to a key which also permits writes.
 	if smokeName != "" {
@@ -518,15 +564,27 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, idx *indexer.Inde
 
 func newMCPServerWithInstructions(cfg config.Config, instructions string, searcher *fusionSearcher, idx *indexer.Indexer, rx *reindexer) *server.MCPServer {
 	st := searcher.st
+	// Sources can be added while the server runs: each new session gets the
+	// instructions of that moment.
+	hooks := &server.Hooks{}
+	initial := instructions
+	if idx != nil {
+		initial = instructionsFor(instructions, orderedRepos(idx))
+		hooks.AddAfterInitialize(func(_ context.Context, _ any, _ *mcp.InitializeRequest, result *mcp.InitializeResult) {
+			result.Instructions = instructionsFor(instructions, orderedRepos(idx))
+		})
+	}
 	mcpServer := server.NewMCPServer(
 		"vedasila",
 		"1.0.0",
 		server.WithToolCapabilities(false),
-		server.WithInstructions(instructionsFor(instructions, orderedRepos(idx))),
+		server.WithInstructions(initial),
+		server.WithHooks(hooks),
 		server.WithToolFilter(personalKeyTools),
 		server.WithToolHandlerMiddleware(personalKeyGuard),
+		server.WithToolHandlerMiddleware(refreshUnknown(idx)),
 	)
-	workspaces := hasWorkspaces(orderedRepos(idx))
+	workspaces := idx != nil && offersWorkspaces(idx.Repos())
 	addTool := func(tool mcp.Tool, handler server.ToolHandlerFunc) {
 		if workspaces {
 			tool = workspaceTool(tool)
@@ -856,12 +914,26 @@ func shutdownHTTP(timeout time.Duration, servers ...*http.Server) {
 	wg.Wait()
 }
 
+// readinessIndex is what the probe asks the shared index.
+type readinessIndex interface {
+	store.ClearMarker
+	HasSearchableRows(ctx context.Context) (bool, error)
+}
+
 // readinessHandler checks the usable index, the first confirmation of the public
 // sources and the database on every probe.
-func readinessHandler(ready *atomic.Bool, index *atomic.Pointer[store.PgvectorStore], publicReady func() bool) http.Handler {
+//
+// emptyStarted is given by an installation which may serve an empty index, and
+// becomes true when its startup is over. From then on the shared index decides,
+// so that the passes of another replica end what a clear_index here began.
+func readinessHandler[T any, P interface {
+	*T
+	readinessIndex
+}](ready *atomic.Bool, index *atomic.Pointer[T], publicReady func() bool, emptyStarted ...*atomic.Bool) http.Handler {
+	emptyAllowed := len(emptyStarted) > 0
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if !ready.Load() {
+		if !ready.Load() && !(emptyAllowed && emptyStarted[0].Load() && index.Load() != nil) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"status":"indexing"}`))
 			return
@@ -874,14 +946,15 @@ func readinessHandler(ready *atomic.Bool, index *atomic.Pointer[store.PgvectorSt
 		if st := index.Load(); st != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
-			searchable, err := st.HasSearchableRows(ctx)
+			// The shared markers show a clear which another replica ran.
+			usable, err := store.Usable(ctx, P(st), emptyAllowed)
 			if err != nil {
 				slog.Warn("readiness: database unavailable", "reason", lookupFailure(err))
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"status":"not ready","error":"database unavailable"}`))
 				return
 			}
-			if !searchable {
+			if !usable {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"status":"indexing"}`))
 				return
@@ -899,6 +972,9 @@ type reindexer struct {
 	ctx   context.Context
 	idx   *indexer.Indexer
 	ready *atomic.Bool
+	// emptyIsReady stays ready without any source, for an installation whose
+	// first one is added in the web interface.
+	emptyIsReady bool
 
 	mu      sync.Mutex // orders spawn against close: no wg.Add after Wait began
 	closing bool
@@ -1158,19 +1234,30 @@ func citeResults(ctx context.Context, idx *indexer.Indexer, filter store.SearchF
 func indexHandler(idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		actor := auth.ActorFromContext(ctx)
-		repoName, _ := req.RequireString("repo")
-		force := false
-		if v, err := req.RequireBool("force_reindex"); err == nil {
-			force = v
+		// An argument of another type is refused before anything is indexed.
+		repoName, err := searchRepoArgument(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		force, err := boolArgument(req, "force_reindex")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 
 		slog.Info("index_documents invoked", "actor", actor, "repo", repoName, "force_reindex", force)
 
 		repos := idx.Repos()
-		if _, named := req.GetArguments()["workspace"]; named || hasWorkspaces(repos) {
+		_, named := req.GetArguments()["workspace"]
+		// While there is one workspace a call without these arguments is answered
+		// as before, and a given one is checked as with several.
+		_, all := req.GetArguments()["all_workspaces"]
+		if named || namesWorkspaces(repos) || all && offersWorkspaces(repos) {
 			selection, err := requestSources(idx, req)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if repoName != "" && len(selection.sources) == 0 {
+				return mcp.NewToolResultError(fmt.Sprintf("unknown repo: %s", repoName)), nil
 			}
 			repos = selection.sources
 		} else if repoName != "" {
@@ -1200,12 +1287,18 @@ func clearHandler(st store.VectorStore, rx *reindexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		actor := auth.ActorFromContext(ctx)
 		slog.Warn("clear_index invoked — destructive operation", "actor", actor)
-		if err := st.Clear(ctx); err != nil {
+		var repos []indexer.RepoConfig
+		err := rx.idx.ClearIndex(ctx, func() error { return st.Clear(ctx) }, func() {
+			// The pod has nothing to serve until the rebuild writes chunks again.
+			repos = rx.idx.Repos()
+			if len(repos) > 0 || !rx.emptyIsReady {
+				rx.ready.Store(false)
+			}
+		})
+		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to clear: %v", err)), nil
 		}
-		// The pod has nothing to serve until the rebuild writes chunks again.
-		rx.ready.Store(false)
-		for _, repo := range rx.idx.Repos() {
+		for _, repo := range repos {
 			rx.manual(repo, false)
 		}
 		slog.Warn("clear_index completed, rebuild started", "actor", actor)
@@ -1253,7 +1346,7 @@ func listDocumentsHandler(st store.VectorStore, idx *indexer.Indexer) server.Too
 
 		// An empty store filter also includes repositories retired from the configuration.
 		var paths []string
-		var labelled strings.Builder
+		var grouped strings.Builder
 		filter := selection.filter(store.ScopeAll)
 		for _, source := range selection.sources {
 			files, err := st.ListPaths(ctx, source.Name)
@@ -1268,12 +1361,12 @@ func listDocumentsHandler(st store.VectorStore, idx *indexer.Indexer) server.Too
 			}
 			if own := paths[first:]; len(own) > 0 {
 				slices.Sort(own)
-				fmt.Fprintf(&labelled, "**%s**\n- %s\n", sourceHeading(source), strings.Join(own, "\n- "))
+				fmt.Fprintf(&grouped, "**%s**\n- %s\n", sourceHeading(source, selection.explicit), strings.Join(own, "\n- "))
 			}
 		}
 		// Clients can have documents of the same name: keep them apart.
 		if selection.explicit && len(paths) > 0 {
-			return mcp.NewToolResultText(labelled.String()), nil
+			return mcp.NewToolResultText(grouped.String()), nil
 		}
 		slices.Sort(paths)
 		paths = slices.Compact(paths)
@@ -1414,7 +1507,7 @@ func writeGit(ctx context.Context, idx *indexer.Indexer, rx *reindexer, repo ind
 	slog.Info("Git write committed", append(attrs, "commit", written.Commit)...)
 	rx.after(repo, tool)
 	fields := map[string]string{"status": gitTools[change.Op].status, "path": displayPath, "repo": repo.Name}
-	if repo.WorkspaceID != "" {
+	if labelled(idx) {
 		// The path is the one of the request. The file cannot be mistaken for
 		// that of another client in the same repository.
 		fields["workspace"], fields["workspace_name"], fields["file"] = repo.WorkspaceID, repo.WorkspaceName, change.Path
@@ -2014,7 +2107,7 @@ func browseDocumentsHandler(st store.VectorStore, idx *indexer.Indexer) server.T
 				continue
 			}
 			if len(paths) > 0 {
-				repos = append(repos, repoEntry{name: repo, label: sourceHeading(source), paths: paths})
+				repos = append(repos, repoEntry{name: repo, label: sourceHeading(source, selection.explicit), paths: paths})
 			}
 		}
 

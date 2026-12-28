@@ -15,6 +15,9 @@ and container layers.
 
 `REPOS_CONFIG` is a JSON array. Choose stable, unique names. A source name
 identifies indexed data, so avoid reusing a retired name for unrelated content.
+A name must not start with `configured:` preceded by the control character
+U+001F. The server keeps this prefix for its storage keys and refuses to start
+with such a name, before it changes the list of workspaces.
 The following configuration indexes two repositories without Atlas.
 
 ```json
@@ -66,7 +69,9 @@ export GIT_CONFIG_VALUE_0='!f() { test "$1" = get && printf "username=vedasila\n
 
 If `GIT_CONFIG_COUNT` is already in use, append with the next index. The
 variables apply to every Git source of the instance. Scope the helper to a host
-or repository URL as shown.
+or repository URL as shown. A helper or header without a URL reaches only the
+[servers of configured sources](workspaces.md#repository-addresses-and-credentials),
+and askpass programs are switched off.
 
 With Compose put the equivalent in `compose.override.yaml`. The shipped file
 already uses index 0 for the demo certificate, and `$$` keeps Compose from
@@ -111,6 +116,12 @@ clients. It needs PostgreSQL, Keycloak and three more settings, see
 [personal access keys](personal-keys.md). They search and read.
 `VEDASILA_PERSONAL_KEYS_EDIT_SUBJECTS`, empty by default, names the accounts which
 may also make [keys for editing](personal-keys.md#let-chosen-accounts-edit).
+
+The same accounts may
+[add workspaces](workspaces.md#add-a-workspace-in-the-web-interface) in the
+interface, from any HTTPS or SSH repository and without a limit of their number.
+Read [which credentials reach such a repository](workspaces.md#repository-addresses-and-credentials).
+`REPOS_CONFIG=[]` starts an installation without any source.
 
 ## Models
 

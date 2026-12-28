@@ -17,6 +17,7 @@ import (
 
 	"github.com/vibak-mutant/vedasila/internal/indexer"
 	"github.com/vibak-mutant/vedasila/internal/personalkey"
+	"github.com/vibak-mutant/vedasila/internal/store"
 	"github.com/vibak-mutant/vedasila/internal/webui"
 )
 
@@ -114,6 +115,9 @@ func Load() (Config, error) {
 	configured := make(map[string]int, len(repos))
 	for i, r := range repos {
 		configured[r.Name]++
+		if strings.HasPrefix(r.Name, store.ReservedNamePrefix) {
+			e.fail(fmt.Errorf("REPOS_CONFIG: repository name %q starts with a reserved prefix", r.Name))
+		}
 		if strings.TrimSpace(r.Name) == "" {
 			e.fail(errors.New("REPOS_CONFIG: repository name is required"))
 		} else if configured[r.Name] > 1 {

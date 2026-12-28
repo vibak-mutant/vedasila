@@ -119,16 +119,16 @@ func (r RepoConfig) selectionFingerprint() string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-// pinSources makes a persistent store hide rows which belong to another client
-// from the first request on. Without Workspaces nothing changes.
-func (idx *Indexer) pinSources() {
+// pin makes a persistent store hide rows which belong to another client from
+// the first request on. Without configured workspaces nothing changes.
+func (idx *Indexer) pin(repos []RepoConfig) {
 	binder, ok := idx.store.(store.SourceBinder)
 	if !ok {
 		return
 	}
 	var sources []store.SourceBinding
-	for _, r := range idx.repos {
-		if r.WorkspaceID != "" {
+	for _, r := range repos {
+		if r.Isolated() {
 			sources = append(sources, idx.binding(r))
 		}
 	}
@@ -146,7 +146,7 @@ func (idx *Indexer) bindSource(ctx context.Context, r RepoConfig) error {
 	if !ok {
 		return nil
 	}
-	if r.WorkspaceID == "" {
+	if !r.Isolated() {
 		return binder.ForgetSource(ctx, idx.binding(r))
 	}
 	_, claimed := idx.claimed.Load(r.Name)
@@ -164,17 +164,19 @@ func (idx *Indexer) bindSource(ctx context.Context, r RepoConfig) error {
 // confirmSource records what a complete pass has indexed without Workspaces.
 func (idx *Indexer) confirmSource(ctx context.Context, r RepoConfig) {
 	binder, ok := idx.store.(store.SourceBinder)
-	if !ok || r.WorkspaceID != "" {
+	if !ok || r.Isolated() {
 		return
 	}
-	if err := binder.ConfirmSource(ctx, idx.binding(r)); err != nil {
+	b := idx.binding(r)
+	b.Workspace = "" // of no workspace in particular, see SharedIndex
+	if err := binder.ConfirmSource(ctx, b); err != nil {
 		slog.Warn("source binding not recorded", "repo", r.Name, "reason", safeFailureReason(err))
 	}
 }
 
 // claimPending reports a source whose index this process does not show yet.
 func (idx *Indexer) claimPending(r RepoConfig) bool {
-	if _, ok := idx.store.(store.SourceBinder); !ok || r.WorkspaceID == "" {
+	if _, ok := idx.store.(store.SourceBinder); !ok || !r.Isolated() {
 		return false
 	}
 	_, claimed := idx.claimed.Load(r.Name)

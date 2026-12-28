@@ -99,7 +99,7 @@ func TestRequestBounds(t *testing.T) {
 		"no name": func(r *Request) { r.Name = "" }, "padded": func(r *Request) { r.Name = " a" },
 		"two lines": func(r *Request) { r.Name = "a\nb" }, "invisible": func(r *Request) { r.Name = "a\u202eb" },
 		"long name": func(r *Request) { r.Name = strings.Repeat("я", MaxNameRunes+1) }, "not UTF-8": func(r *Request) { r.Name = "\xff" },
-		"no days": func(r *Request) { r.Days = 0 }, "past": func(r *Request) { r.Days = -1 }, "too long": func(r *Request) { r.Days = MaxDays + 1 },
+		"past": func(r *Request) { r.Days = -1 }, "too long": func(r *Request) { r.Days = MaxDays + 1 },
 		"no scope": func(r *Request) { r.Scopes = nil }, "unknown scope": func(r *Request) { r.Scopes = []Scope{"write"} },
 		"twice": func(r *Request) { r.Scopes = []Scope{ScopeRead, ScopeRead} }, "no form": func(r *Request) { r.RequestID = "" },
 	} {

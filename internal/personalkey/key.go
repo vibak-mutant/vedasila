@@ -27,7 +27,7 @@ const (
 
 // Bounds of a key.
 const (
-	DefaultDays  = 30
+	DefaultDays  = 0
 	MaxDays      = 365
 	MaxActive    = 20 // keys of one owner which can be used at the same time
 	MaxNameRunes = 64
@@ -116,7 +116,9 @@ type Key struct {
 }
 
 // Active reports whether the key can still be used.
-func (k Key) Active(now time.Time) bool { return k.Revoked == nil && now.Before(k.Expires) }
+func (k Key) Active(now time.Time) bool {
+	return k.Revoked == nil && (k.Expires.IsZero() || now.Before(k.Expires))
+}
 
 // Record is a stored key. It holds a digest and not the secret.
 type Record struct {

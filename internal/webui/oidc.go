@@ -107,6 +107,8 @@ var oidcNotices = map[string]string{
 	refusedLoginRequired: "key_session_ended",
 	refusedAccount:       "key_account_changed",
 	refusedKeyRequest:    "key_not_confirmed",
+
+	refusedWorkspaceRequest: "ws_not_confirmed",
 }
 
 // OIDCOptions describe the client of the interface at the OpenID provider which
@@ -275,6 +277,9 @@ type oidcFlow struct {
 	// Key is the key to make once the provider confirms its session. Such a flow
 	// starts no session here.
 	Key *keyRequest `json:"k,omitempty"`
+	// Workspace is the workspace to add once the provider confirms its session,
+	// in the same way.
+	Workspace *workspaceRequest `json:"w,omitempty"`
 }
 
 // pack fills Return. It reports false for an address which is too long.
@@ -335,6 +340,9 @@ func cookieSize(name, value string) int { return len(name) + len(value) + 3 }
 func flowCookieName(state string) string {
 	if strings.HasPrefix(state, keyState) {
 		return keyFlowCookie
+	}
+	if strings.HasPrefix(state, workspaceState) {
+		return workspaceFlowCookie
 	}
 	sum := sha256.Sum256([]byte(state))
 	return flowCookiePrefix + hex.EncodeToString(sum[:8])
@@ -481,11 +489,17 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	// Without its cookie, or with one which had no room for the address.
 	if flow.Next == "" && h.oidc.owners && strings.HasPrefix(query.Get("state"), freshState) {
 		flow.Next = profilePath
+		if strings.HasPrefix(query.Get("state"), workspaceState) {
+			flow.Next = newWorkspacePath
+		}
 	}
 	if !ok {
 		reason := refusedState
 		if strings.HasPrefix(query.Get("state"), keyState) {
 			reason = refusedKeyRequest // also when the page with the key is loaded again
+		}
+		if strings.HasPrefix(query.Get("state"), workspaceState) {
+			reason = refusedWorkspaceRequest
 		}
 		h.refuseOIDC(w, r, flow, reason)
 		return
@@ -497,8 +511,20 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if query.Get("error") != "" || query.Get("code") == "" {
 		reason := refusedProvider
-		if flow.Key != nil && slices.Contains(needsSignIn, query.Get("error")) {
+		if (flow.Key != nil || flow.Workspace != nil) && slices.Contains(needsSignIn, query.Get("error")) {
 			reason = refusedLoginRequired
+		}
+		// What the sender of the workspace form entered is not lost.
+		if pending := flow.Workspace; pending != nil {
+			if current, ok, _ := h.sessions.read(r); ok && current.id == pending.Session && h.manager != nil {
+				countRefusal(r, reason)
+				notice := oidcNotices[reason]
+				if reason == refusedLoginRequired {
+					notice = "ws_session_ended"
+				}
+				h.renderWorkspaceForm(w, r, http.StatusOK, current, pending.Request, notice, nil)
+				return
+			}
 		}
 		h.refuseOIDC(w, r, flow, reason)
 		return
@@ -507,6 +533,12 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	if flow.Key != nil {
 		// Only the session which sent the form gets the key.
 		if current, ok, _ = h.sessions.read(r); !ok || h.keys == nil || current.Subject == "" || current.id != flow.Key.Session {
+			h.refuseOIDC(w, r, flow, refusedAccount)
+			return
+		}
+	}
+	if flow.Workspace != nil {
+		if current, ok, _ = h.sessions.read(r); !ok || h.manager == nil || current.Subject == "" || current.id != flow.Workspace.Session {
 			h.refuseOIDC(w, r, flow, refusedAccount)
 			return
 		}
@@ -523,6 +555,17 @@ func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.limiter.refund(client)
+	if flow.Workspace != nil {
+		left := time.Unix(current.Expires, 0).Sub(h.sessions.now())
+		if left <= 0 || started.Subject != current.Subject {
+			h.refuseOIDC(w, r, flow, refusedAccount)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), left)
+		defer cancel()
+		h.makeWorkspace(ctx, w, r, current, flow.Workspace.Request)
+		return
+	}
 	if flow.Key != nil {
 		// The session may have ended while the provider answered, and it may end
 		// while the account is checked.

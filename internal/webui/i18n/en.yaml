@@ -1,4 +1,55 @@
 # Interface strings only. Documents are shown as they are written.
+workspace_default: Default
+connect_title: No repository is connected
+connect_text: The workspace is empty. Connect a Git repository to see its documents here.
+ws_add: Add workspace
+ws_connect: Connect a repository
+ws_title: New workspace
+ws_intro: A workspace shows the documents of one folder of a Git repository.
+ws_name: Name
+ws_url: Git repository URL
+ws_branch: Branch
+ws_folder: Documents folder
+ws_folder_note: From the root of the repository. Leave empty for the whole repository.
+ws_create: Add workspace
+ws_visibility: Every reader of this installation and every MCP client with access will see these documents.
+ws_editing: Whoever may edit documents may edit these as well, also with keys issued earlier.
+ws_global_writes: Editing is switched on for MCP clients, including those which use the shared key.
+ws_second: With a second workspace, MCP calls which name no repository must name a workspace or ask for all of them.
+ws_confirming: Confirming your single sign-on session and checking the repository.
+ws_no_account: Adding a workspace needs an account of single sign-on. This session does not name one.
+ws_denied: No workspace was added. Your account is not allowed to add workspaces.
+ws_unavailable: Workspaces cannot be added right now. Try again in a moment.
+ws_session_ended: "No workspace was added: your single sign-on session could not be confirmed automatically. Sign in and send the form again."
+ws_account_changed: "No workspace was added: the account or the session has changed. Sign in and send the form again."
+ws_not_confirmed: This request was not confirmed. It took too long or was already used. Check the list of workspaces before you send the form again.
+ws_error_required: Fill in this field.
+ws_error_invalid: This value cannot be used.
+ws_error_taken: Another workspace has this name.
+ws_error_address: "Give an HTTPS or SSH address of a repository, such as https://git.example.org/team/docs.git or ssh://git@git.example.org/team/docs.git, without a password or a query."
+ws_error_overlap: Another workspace already shows this folder, a part of it or the folder above it.
+ws_error_excluded: The settings of this repository keep this folder or its documents out.
+ws_error_unreachable: The repository cannot be read. Check the address and that the server has access to it.
+ws_error_empty: The repository has no commits.
+ws_error_branch_missing: The repository has no such branch.
+ws_error_folder_missing: The branch has no such folder.
+ws_error_busy: Other repositories are being checked. Try again in a moment.
+ws_error_timeout: The repository did not answer in time. Try again.
+ws_state_indexing: Indexing
+ws_state_ready: Ready
+ws_state_empty: No suitable documents
+ws_state_folder_missing: The folder is no longer in the branch. The server tries again.
+ws_state_unreachable: The repository cannot be read. The server tries again.
+ws_state_index_failed: The documents could not be indexed. The server tries again.
+ws_open: Open the documents
+ws_reloads: This page reloads by itself.
+ws_suspended: "The workspace “{name}” is not used: {reason}"
+ws_suspended_source_name: the configuration uses the name of its source.
+ws_suspended_id: the configuration uses its ID.
+ws_suspended_name: the configuration uses its name.
+ws_suspended_overlap: its folder overlaps with another workspace.
+ws_suspended_address: its repository address cannot be used.
+ws_suspended_excluded: the settings of its repository keep its folder out.
 menu: Menu
 pages: Pages
 repositories: Repositories
@@ -49,7 +100,8 @@ key_create_title: New key
 key_create: Create key
 key_name: Name
 key_name_example: Laptop, code editor
-key_days: Lifetime in days
+key_days: Lifetime in days (0 means no expiration)
+key_no_expiry: No expiration
 key_scopes: Access
 key_scope_search: Search
 key_scope_read: Reading

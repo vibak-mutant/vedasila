@@ -135,7 +135,10 @@ func (h *Handler) searchForm(t dictionary, q SearchQuery, ws *workspace) *search
 		form.Scopes = append(form.Scopes, choice{Value: string(s.scope), Title: t[s.key], Selected: s.scope == q.Scope})
 	}
 	repos := h.repos()
-	if list := h.workspaces(); len(list) > 1 {
+	if list := localize(h.workspaces(), t); len(list) > 1 {
+		if ws != nil && ws.unnamed {
+			ws.Name = t["workspace_default"]
+		}
 		form.Workspaces, form.Workspace, repos = list, ws, nil
 		if ws != nil {
 			repos = ws.Repos
@@ -291,7 +294,7 @@ func (h *Handler) searchNotices(t dictionary, answer SearchAnswer) []string {
 func (h *Handler) hitViews(ctx context.Context, t dictionary, query string, hits []SearchHit) []hitView {
 	views := make([]hitView, len(hits))
 	byRepo := make(map[string][]int)
-	list := h.workspaces()
+	list := localize(h.workspaces(), t)
 	for i, hit := range hits {
 		view := hitView{URL: foundURL(hit) + wordLines(hit, query), Title: fileTitle(hit.Path), Where: hit.Repo + " · " + hit.Path,
 			Label: corpusLabel(t, string(hit.Category))}

@@ -970,6 +970,10 @@ func (s *PgvectorStore) Clear(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "UPDATE chunk_embeddings SET refcount = 0, last_used_at = now()"); err != nil {
 			return fmt.Errorf("reset cache refcount: %w", err)
 		}
+		// With the rows gone, for every instance which shares them.
+		if _, err := tx.Exec(ctx, countClear); err != nil {
+			return fmt.Errorf("count clear: %w", err)
+		}
 		return nil
 	})
 }

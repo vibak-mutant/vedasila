@@ -4,8 +4,128 @@ One installation can serve the documentation of several clients. A workspace is
 the context of one client: its own tree, search, history and favourites. Equal
 headings and file names in two workspaces stay separate documents.
 
-Workspaces are off by default. Without `WORKSPACES_CONFIG` the server behaves as
-before.
+Every installation has at least one workspace. Without `WORKSPACES_CONFIG`, or
+with an empty list, all sources belong to the built-in workspace with the ID
+`default`, shown as Default. While it is the only one, nobody has to know about
+it: the interface offers no choice, and MCP calls without `workspace` are
+answered as by earlier releases, including the default document repository
+`knowledge-base`. With a list, exactly its workspaces exist.
+
+Workspaces come from the configuration or are
+[added in the web interface](#add-a-workspace-in-the-web-interface).
+
+## Add a workspace in the web interface
+
+An editor adds a workspace with four fields, without a change of the
+configuration, a restart or new keys:
+
+| Field | Meaning |
+| --- | --- |
+| Name | For display, in any alphabet. The permanent ID is made from it. |
+| Git repository URL | Any [HTTPS or SSH address](#repository-addresses-and-credentials). |
+| Branch | `main` unless changed. A tag of that name does not count. |
+| Documents folder | From the root of the repository. Empty is the whole repository. |
+
+The command **Add workspace** shows when all of this is in place:
+
+- the [web interface](web.md) with [single sign-on](web.md#single-sign-on);
+- PostgreSQL;
+- [personal keys](personal-keys.md), and the account is listed in
+  `VEDASILA_PERSONAL_KEYS_EDIT_SUBJECTS`.
+
+Who may add a workspace is exactly who may issue a key with Editing. The server
+checks the account when the form is sent and again after it has read the
+repository, and asks the provider to confirm the session. No key is needed.
+
+The server reads the repository first. It records nothing if it cannot, or if
+the branch or the folder is missing. A folder without Markdown files gives an
+empty workspace. The status page then shows Indexing, Ready, No suitable
+documents or why the last pass failed. Sending the same form again adds nothing.
+Other replicas serve the new workspace within 15 seconds.
+
+Before you add one:
+
+- Every reader and every MCP client with access sees its documents, and every
+  credential that may edit can change and delete them, also keys issued earlier.
+  [Workspaces are not access rights](#workspaces-are-not-access-rights). Public
+  search does not include the new source.
+- From the second workspace on, MCP calls without `repo` or `workspace` are asked
+  to [choose](#choose-a-client-in-mcp-requests). Update the instructions of your
+  agents.
+- The server reads and writes the repository with the Git credentials of the
+  installation. The form takes no secret.
+
+The web interface cannot change or delete a workspace.
+
+### Repository addresses and credentials
+
+An editor can name any HTTPS or SSH repository; no setting lists them, and the
+number of workspaces has no limit. An address carries no password, query or
+encoded characters. Redirects are not followed, so give the address which the
+server answers itself, often with `.git`.
+
+The server therefore connects wherever an editor tells it to, including hosts of
+its own network, and tells the editor whether it could read them. List only
+accounts which you trust with that as editors, and restrict outgoing connections
+of the server if some hosts must stay out of reach.
+
+The HTTPS servers (host and port) of configured sources are used with the Git
+settings of the installation as they are. A repository on another server must not
+receive a secret which names no address:
+
+| Git setting | On another HTTPS server |
+| --- | --- |
+| `credential.<url>.helper`, `http.<url>.*` | applies to the addresses it names |
+| `credential.helper`, `http.extraHeader` without a URL | not used |
+| `credential.helper` `store` and `cache` | sent to the server which the stored entry names |
+| `http.sslCert`, `http.sslKey`, `http.sslCertPasswordProtected` without a URL | not used |
+| `GIT_SSL_CERT`, `GIT_SSL_KEY` and the other client certificate variables | not used |
+| `GIT_ASKPASS`, `SSH_ASKPASS`, `core.askPass` | switched off |
+
+The server reads the Git settings for other servers once, when it starts.
+
+- To let editors add private repositories of a server without a configured
+  source, bind a helper to it, for example
+  `credential.https://git.example.org.helper`, see
+  [write access](configuration.md#write-access).
+- SSH needs the server in `known_hosts`; unknown and changed host keys are
+  refused. The server never sends the private key. Every accepted host can see
+  the public key.
+- A `default` entry in `~/.netrc` goes to the HTTPS servers of configured
+  sources only. An entry with `machine` goes to the host which it names.
+- Other Git settings, for example `http.sslCAInfo`, apply to every repository,
+  also those of `GIT_CONFIG_PARAMETERS`.
+- A repository is added only if the server can fetch its branch within 45
+  seconds. Listing the branches is not enough.
+
+A folder of a configured repository keeps the exclusions and file extensions of
+its configured sources, and cannot overlap a folder of another workspace. The
+HTTPS and SSH addresses of one server and path count as one repository. A mirror
+on another host counts as a repository of its own.
+
+### An installation without repositories
+
+With `REPOS_CONFIG=[]` the server starts ready and shows one empty workspace with
+the offer to connect a repository. The first entry fills this workspace and gives
+it its name. Its ID stays `default`. For a private repository set up a bound
+[credential](#repository-addresses-and-credentials) or `known_hosts` first.
+
+### Added workspaces and the configuration
+
+The catalog of workspaces is in PostgreSQL. It also holds the configured ones,
+written at every start, so a change of the configuration still applies to them.
+An upgrade keeps the added ones.
+
+The configuration wins over an added workspace. If a later configuration takes
+its source name, its ID or its name, or overlaps its folder, the added source is not served or indexed. Its entry and index stay,
+editors see the reason above the form, and it returns when the conflict ends.
+This holds for the first workspace of an empty installation too. Configured
+sources without a list of workspaces join `default`, which is no conflict.
+
+A configured source which takes the name of an added one gets an index of its
+own, under another storage key. So it neither overwrites nor removes what the
+added source built, including its cited revisions. The rows of the configured
+source stay in the database after it is removed.
 
 ## Workspaces are not access rights
 
@@ -296,6 +416,13 @@ current settings of its source:
 
 Rolling back the application never undoes commits in Git. Revert unwanted ones
 there.
+
+Releases up to 1.1.0 ignore the catalog. They start on the database, serve only
+their configured sources and keep the catalog tables and the index of added
+sources, so a later upgrade restores the added workspaces. An installation which
+started with `REPOS_CONFIG=[]` needs a configured source before such a rollback.
+Back up the catalog with the rest of the database: the added workspaces exist
+nowhere else.
 
 - **While all sources are in one workspace**, remove `WORKSPACES_CONFIG` or empty
   `workspaces`, and replace all replicas at once as above. Stay on a release with

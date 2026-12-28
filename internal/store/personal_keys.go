@@ -47,7 +47,10 @@ const personalKeyColumns = "id, name, scopes, created_at, expires_at, last_used_
 
 // personalKeyActive is decided by the clock of the database, which all replicas
 // share.
-const personalKeyActive = "(revoked_at IS NULL AND expires_at > clock_timestamp())"
+// The zero timestamp represents a key without an expiration date.
+const personalKeyNoExpiry = "TIMESTAMPTZ '0001-01-01 00:00:00+00'"
+
+const personalKeyActive = "(revoked_at IS NULL AND (expires_at = " + personalKeyNoExpiry + " OR expires_at > clock_timestamp()))"
 
 // keyFields are the targets of personalKeyColumns.
 func keyFields(key *personalkey.Key) []any {
@@ -78,7 +81,7 @@ func (s *PersonalKeys) Create(ctx context.Context, record personalkey.Record, li
 			return personalkey.ErrLimit
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO personal_access_keys (id, issuer, subject, name, digest, scopes, request_id, created_at, expires_at)
-			SELECT $1::text, $2::text, $3::text, $4::text, $5::bytea, $6::text[], $7::text, t.at, t.at + $8::interval FROM (SELECT clock_timestamp() AS at) t
+			SELECT $1::text, $2::text, $3::text, $4::text, $5::bytea, $6::text[], $7::text, t.at, CASE WHEN $8::interval = interval '0' THEN `+personalKeyNoExpiry+` ELSE t.at + $8::interval END FROM (SELECT clock_timestamp() AS at) t
 			RETURNING `+personalKeyColumns,
 			record.ID, owner.Issuer, owner.Subject, record.Name, record.Digest[:], record.Scopes, record.RequestID, lifetime,
 		).Scan(keyFields(&key)...); err != nil {
@@ -199,7 +202,9 @@ func (s *MemoryPersonalKeys) Create(_ context.Context, record personalkey.Record
 		return personalkey.Key{}, personalkey.ErrLimit
 	}
 	record.Created = s.now()
-	record.Expires = record.Created.Add(lifetime)
+	if lifetime != 0 {
+		record.Expires = record.Created.Add(lifetime)
+	}
 	s.records = append(s.records, record)
 	return record.Key, nil
 }

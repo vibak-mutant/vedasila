@@ -9,6 +9,8 @@ import (
 	"testing"
 )
 
+const githubURL = "https://github.com/vibak-mutant/vedasila"
+
 // The page is complete without a script and offers no choice of an interface.
 func TestPageServesOneInterface(t *testing.T) {
 	b := visit(t, Options{Searcher: &fakeSearcher{}}).signIn()
@@ -29,7 +31,15 @@ func TestPageServesOneInterface(t *testing.T) {
 		`<button type="button" class="theme" hidden`, `<label class="chapters" hidden>`, `<div class="end" hidden>`, `class="shelf-open" hidden>`} {
 		contains(t, body, part)
 	}
-	lacks(t, body, "data-mode", `class="modes"`, `class="size"`, `class="hero"`, "Edition", "data-scripted", "<style", "style=", "<script>", "https://", "http://")
+	// The project is linked from the header and from the menu of a narrow screen.
+	// Apart from these two links the page names no other origin.
+	contains(t, body,
+		`<a class="github" href="`+githubURL+`" rel="noopener noreferrer" title="GitHub" aria-label="GitHub"><svg`,
+		`<div class="drawer-only"><a class="github" href="`+githubURL+`" rel="noopener noreferrer"><svg`)
+	if n := strings.Count(body, githubURL); n != 2 {
+		t.Errorf("%d links to the project", n)
+	}
+	lacks(t, strings.ReplaceAll(body, githubURL, ""), "data-mode", `class="modes"`, `class="size"`, `class="hero"`, "Edition", "data-scripted", "<style", "style=", "<script>", "https://", "http://")
 	if policy := w.Header().Get("Content-Security-Policy"); policy != contentPolicy || strings.Contains(policy, "unsafe") {
 		t.Errorf("policy %q", policy)
 	}

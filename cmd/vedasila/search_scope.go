@@ -128,7 +128,9 @@ func describeSearchEntry(idx *indexer.Indexer, filter store.SearchFilter, repo, 
 		return searchEntry{}, false
 	}
 	entry := searchEntry{corpusEntry: describeCorpusEntry(filter, repo, full), Filename: filename}
-	entry.Workspace, entry.WorkspaceName = source.WorkspaceID, source.WorkspaceName
+	if labelled(idx) {
+		entry.Workspace, entry.WorkspaceName = source.WorkspaceID, source.WorkspaceName
+	}
 	return entry, true
 }
 
@@ -146,9 +148,9 @@ func (e searchEntry) writeLabel(b *strings.Builder) {
 
 func labelReadSection(idx *indexer.Indexer, repo, path, content string) *mcp.CallToolResult {
 	entry := describeCorpusEntry(corpusFilter(idx, repo, store.ScopeAll), repo, path)
-	if source, ok := idx.FindRepo(repo); ok && source.WorkspaceID != "" {
+	if source, ok := idx.FindRepo(repo); ok && labelled(idx) {
 		entry.Workspace, entry.WorkspaceName = source.WorkspaceID, source.WorkspaceName
-		content = sourceHeading(source) + "\n" + content
+		content = sourceHeading(source, true) + "\n" + content
 	}
 	result := mcp.NewToolResultText(content)
 	result.StructuredContent = entry

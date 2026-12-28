@@ -28,6 +28,8 @@ type MemoryStore struct {
 	emptyFiles     map[string]map[string]string // repo -> path -> blob SHA
 	sourcePolls    map[string]memorySourcePoll  // last successful snapshot by configured repo
 	atlasDocuments map[string]atlasDocuments
+	cleared        int64 // see ClearMarker
+	rebuilt        int64
 }
 
 type memDocKey struct {
@@ -264,6 +266,7 @@ func (s *MemoryStore) Clear(_ context.Context) error {
 	s.emptyFiles = make(map[string]map[string]string)
 	clear(s.atlasDocuments)
 	clear(s.gitStage)
+	s.cleared++
 	return nil
 }
 

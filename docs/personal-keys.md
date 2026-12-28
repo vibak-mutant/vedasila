@@ -129,7 +129,7 @@ Open **Profile** in the header, `/ui/profile`. Sessions from before the feature
 was switched on, and those started with the API key, name no account and lead to
 a new sign-in.
 
-1. Give the key a name, a lifetime of 1 to 365 days (30 by default) and its
+1. Give the key a name, a lifetime of 1 to 365 days or 0 for no expiration (the default) and its
    access. The form is there at once, without another sign-in.
 2. Send the form. Your browser then
    [confirms your session at Keycloak](#confirmation-by-the-provider) by itself.

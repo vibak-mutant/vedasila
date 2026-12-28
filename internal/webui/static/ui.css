@@ -31,6 +31,8 @@ header form{margin:0}
 .top>.account{display:inline-flex;align-items:center;flex:none;gap:8px;padding:7px 9px;border-radius:7px}
 .top>.account:hover{background:var(--wash);text-decoration:none}
 .account span{display:none}
+.top>.github,.drawer-only .github{display:inline-flex;align-items:center;flex:none;gap:8px;padding:7px 9px;border-radius:7px;color:inherit;transition:background .16s}
+.top>.github:hover,.drawer-only .github:hover{background:var(--wash);color:var(--accent);text-decoration:none}
 /* Where the header is short of room the name of the reader gives way first. */
 .user{flex:0 1000 auto;min-width:48px;max-width:200px;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
 
@@ -293,6 +295,11 @@ body.catalogue .layout{grid-template:"main"/minmax(0,1fr)}
 .new-key h2{margin-top:8px;border:0}
 .new-key code{user-select:all;overflow-wrap:anywhere}
 .key-form{max-width:360px}
+.workspace-form .field-error{margin:4px 0;padding:4px 8px;background:var(--warn);border-radius:6px;font-size:13px}
+.workspace-form input[aria-invalid]{border-color:currentColor}
+.workspace-form p[id$=-note]{margin:4px 0;color:var(--muted);font-size:13px}
+.workspace-form button{margin-top:16px}
+.add-workspace{margin:4px 0 8px}
 .key-form>label{display:block;margin:12px 0 4px}
 .key-form>input{display:block;width:100%}
 .key-form fieldset{margin:16px 0;padding:4px 12px;border:1px solid var(--line);border-radius:6px}

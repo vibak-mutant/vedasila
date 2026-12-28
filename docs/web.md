@@ -2,10 +2,11 @@
 
 VedaSila can show the documents of its sources in a browser. The pages are
 rendered on the server from the same files that MCP reads, and they can be
-[searched](#search) as with MCP. The interface is read-only: it has no editing
-or maintenance actions. Where they are switched on, readers manage their
+[searched](#search) as with MCP. The interface does not edit documents and has no
+maintenance actions. Where they are switched on, readers manage their
 [personal access keys](personal-keys.md) for MCP clients in it. Accounts which you
-list can make keys there that [edit through MCP](personal-keys.md#let-chosen-accounts-edit).
+list can make keys there that [edit through MCP](personal-keys.md#let-chosen-accounts-edit),
+and can [add workspaces](workspaces.md#add-a-workspace-in-the-web-interface).
 
 ### Try it with Compose
 

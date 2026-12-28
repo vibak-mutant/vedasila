@@ -7,19 +7,12 @@ import (
 	"io"
 	"regexp"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/vibak-mutant/vedasila/internal/catalog"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
-	"github.com/vibak-mutant/vedasila/internal/sourcetree"
 )
 
-const maxWorkspaceName = 100
-
-var (
-	remoteIDPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	workspaceIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-)
+var remoteIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // workspace is one entry of WORKSPACES_CONFIG. The sources are names from
 // REPOS_CONFIG, the main one first.
@@ -51,27 +44,29 @@ func (e *envReader) remoteIDs(repos []indexer.RepoConfig) {
 	}
 }
 
-// workspaces assigns every source to its Workspace. Without the setting the
-// sources stay as they are.
+// workspaces assigns every source to its Workspace. Without a list, or with an
+// empty one, all sources belong to the built-in workspace, and their index is
+// not bound to it, so that an upgrade keeps it.
 func (e *envReader) workspaces(raw string, repos []indexer.RepoConfig) {
-	if strings.TrimSpace(raw) == "" {
-		return
-	}
 	var list []workspace
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&list); err != nil {
-		e.fail(fmt.Errorf("WORKSPACES_CONFIG is not a valid list of workspaces: %w", err))
-		return
+	if strings.TrimSpace(raw) != "" {
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&list); err != nil {
+			e.fail(fmt.Errorf("WORKSPACES_CONFIG is not a valid list of workspaces: %w", err))
+			return
+		}
+		if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+			e.fail(errors.New("WORKSPACES_CONFIG has data after the list"))
+			return
+		}
 	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		e.fail(errors.New("WORKSPACES_CONFIG has data after the list"))
-		return
-	}
-	// An empty list could mean either mode. It is refused, so that a mistake
-	// does not drop the borders between clients.
 	if len(list) == 0 {
-		e.fail(errors.New("WORKSPACES_CONFIG lists no workspace; leave it unset to run without workspaces"))
+		for i := range repos {
+			repos[i].WorkspaceID, repos[i].WorkspaceName = catalog.DefaultID, catalog.DefaultName
+			repos[i].WorkspaceOrder, repos[i].SourceOrder = 0, i
+			repos[i].WorkspaceUnnamed, repos[i].SharedIndex = true, true
+		}
 		return
 	}
 	positions := make(map[string]int, len(repos))
@@ -81,7 +76,7 @@ func (e *envReader) workspaces(raw string, repos []indexer.RepoConfig) {
 	ids, names := make(map[string]bool), make(map[string]bool)
 	for order, w := range list {
 		switch {
-		case !workspaceIDPattern.MatchString(w.ID):
+		case !catalog.ValidID(w.ID):
 			e.fail(fmt.Errorf("WORKSPACES_CONFIG: workspace %d: id %q must have up to 64 lowercase letters, digits, hyphens and underscores", order+1, w.ID))
 		case ids[w.ID]:
 			e.fail(fmt.Errorf("WORKSPACES_CONFIG: duplicate workspace id %q", w.ID))
@@ -89,9 +84,8 @@ func (e *envReader) workspaces(raw string, repos []indexer.RepoConfig) {
 		ids[w.ID] = true
 		name := strings.ToLower(w.Name)
 		switch {
-		case w.Name == "" || w.Name != strings.TrimSpace(w.Name) || utf8.RuneCountInString(w.Name) > maxWorkspaceName ||
-			strings.ContainsFunc(w.Name, func(r rune) bool { return !unicode.IsPrint(r) }):
-			e.fail(fmt.Errorf("WORKSPACES_CONFIG: workspace %q: name must be one line of 1 to %d characters without outer spaces", w.ID, maxWorkspaceName))
+		case !catalog.ValidName(w.Name):
+			e.fail(fmt.Errorf("WORKSPACES_CONFIG: workspace %q: name must be one line of 1 to %d characters without outer spaces", w.ID, catalog.MaxName))
 		case names[name]:
 			e.fail(fmt.Errorf("WORKSPACES_CONFIG: workspace %q: the name %q is taken, readers could not tell the two apart", w.ID, w.Name))
 		}
@@ -119,10 +113,10 @@ func (e *envReader) workspaces(raw string, repos []indexer.RepoConfig) {
 			continue
 		}
 		for _, other := range repos[:i] {
-			if other.WorkspaceID == "" || other.WorkspaceID == r.WorkspaceID || !r.SameGit(other) {
+			if other.WorkspaceID == "" || other.WorkspaceID == r.WorkspaceID {
 				continue
 			}
-			if sourcetree.Within(r.ClientRoot, other.ClientRoot) || sourcetree.Within(other.ClientRoot, r.ClientRoot) {
+			if catalog.Overlap(r, other) {
 				e.fail(fmt.Errorf("WORKSPACES_CONFIG: sources %q and %q of different workspaces overlap in one Git repository; "+
 					"give each a client_root of its own, or a different remote_id if the repositories are not the same", other.Name, r.Name))
 			}

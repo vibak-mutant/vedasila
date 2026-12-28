@@ -13,11 +13,11 @@ import (
 // One pass on entry so dashboards aren't blank for the first 60 seconds.
 // Mirrors runEmbeddingCacheGC's ctx handling: returns on ctx.Done(), no
 // WaitGroup membership (read-only metric reads, safe to abandon on shutdown).
-func RunHeadingMetricsUpdater(ctx context.Context, st store.VectorStore, repos []RepoConfig) {
+func RunHeadingMetricsUpdater(ctx context.Context, st store.VectorStore, repos func() []RepoConfig) {
 	const interval = 1 * time.Minute
 
 	update := func() {
-		for _, r := range repos {
+		for _, r := range repos() {
 			statCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			stats, err := st.HeadingIndexStats(statCtx, r.Name)
 			cancel()

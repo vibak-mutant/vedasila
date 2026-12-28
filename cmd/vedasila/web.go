@@ -18,7 +18,7 @@ import (
 // registerWeb mounts the read-only web interface. It grants no more than the
 // MCP endpoint: without a session nothing is shown unless /mcp is open too, and
 // a sign-in through OIDC needs an access token which authenticator accepts.
-func registerWeb(mux *http.ServeMux, cfg config.Config, authenticator *auth.Authenticator, source webui.Source, search webui.Searcher, keys *personalkey.Service) error {
+func registerWeb(mux *http.ServeMux, cfg config.Config, authenticator *auth.Authenticator, source webui.Source, search webui.Searcher, keys *personalkey.Service, workspaces ...webui.WorkspaceManager) error {
 	open := cfg.AuthDisabled && cfg.APIKey == "" && !cfg.OAuthEnabled
 	var oidc *webui.OIDCOptions
 	if cfg.WebOIDCClientID != "" {
@@ -35,6 +35,9 @@ func registerWeb(mux *http.ServeMux, cfg config.Config, authenticator *auth.Auth
 	}
 	if keys != nil {
 		options.Keys = keys
+		if len(workspaces) > 0 {
+			options.Workspaces, options.GlobalWrites = workspaces[0], cfg.EnableWrites
+		}
 	}
 	handler, err := webui.New(options)
 	if err != nil {

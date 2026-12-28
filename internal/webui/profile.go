@@ -180,6 +180,9 @@ func rowOf(key personalkey.Key, t dictionary, now time.Time, canEdit bool) keyRo
 		ID: key.ID, Name: key.Name, Label: personalkey.Prefix + key.ID,
 		Created: date(key.Created), Expires: date(key.Expires), LastUsed: t["key_never"],
 	}
+	if key.Expires.IsZero() {
+		row.Expires = t["key_no_expiry"]
+	}
 	for _, scope := range key.Scopes {
 		row.Scopes = append(row.Scopes, t[scopeTitles[scope]])
 	}
@@ -271,10 +274,9 @@ func (h *Handler) issueKey(w http.ResponseWriter, r *http.Request, current sessi
 		refuse(http.StatusForbidden, "key_edit_denied")
 		return
 	}
-	// A number which cannot be read stays zero, which is refused. The bounds also
-	// keep the cookie of the flow small.
-	request.Days, _ = strconv.Atoi(days)
-	if !request.key().Valid() {
+	parsedDays, err := strconv.Atoi(days)
+	request.Days = parsedDays
+	if err != nil || !request.key().Valid() {
 		refuse(http.StatusBadRequest, "key_invalid")
 		return
 	}

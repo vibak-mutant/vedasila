@@ -190,7 +190,16 @@ reject --set ssh=null
 reject_ssh --set ssh.existingSecret=vs-check-credentials
 reject_ssh --set existingSecret=shared,ssh.existingSecret=shared
 
-# Workspaces are opt-in: without them the manifest does not mention them.
+# No repository yet: the first one is added in the web interface. The pinned
+# 1.1.0 and 1.0.0 cannot start like that.
+reject --set-json 'repositories=[]'
+reject --set-json 'repositories=[]' --set-string image.digest=,image.tag=1.1.0
+reject --set-json 'repositories=[]' --set-string image.digest=,image.tag=1.0.0
+none=$(helm template check "$chart" --show-only templates/deployment.yaml --set-json 'repositories=[]' \
+  --set-string image.digest=,image.tag=local)
+printf '%s\n' "$none" | grep -A1 'name: "REPOS_CONFIG"' | grep -q 'value: "\[\]"'
+
+# Without a configured list the manifest does not mention workspaces.
 if printf '%s\n' "$git" | grep -q 'WORKSPACES_CONFIG'; then exit 1; fi
 # Verify explicit downgrades to the previous release.
 # This digest is made up. The checks below set it, to fail for their own reason.

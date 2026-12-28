@@ -102,14 +102,18 @@ func observeHeadingPublicationFailure(repo string, err error) {
 }
 
 func (idx *Indexer) initializeSourceMetrics() {
-	for _, repo := range idx.repos {
-		metrics.SourcePollErrors.WithLabelValues(repo.Name)
-		metrics.SourceOversizedFiles.WithLabelValues(repo.Name)
-		metrics.SourcePollDuration.WithLabelValues(repo.Name, "success")
-		metrics.SourcePollDuration.WithLabelValues(repo.Name, "error")
-		metrics.SourceHeadingErrors.WithLabelValues(repo.Name, "parse")
-		metrics.SourceHeadingErrors.WithLabelValues(repo.Name, "publish")
+	for _, repo := range idx.list() {
+		initializeMetrics(repo.Name)
 	}
+}
+
+func initializeMetrics(repo string) {
+	metrics.SourcePollErrors.WithLabelValues(repo)
+	metrics.SourceOversizedFiles.WithLabelValues(repo)
+	metrics.SourcePollDuration.WithLabelValues(repo, "success")
+	metrics.SourcePollDuration.WithLabelValues(repo, "error")
+	metrics.SourceHeadingErrors.WithLabelValues(repo, "parse")
+	metrics.SourceHeadingErrors.WithLabelValues(repo, "publish")
 }
 
 func (idx *Indexer) refreshSourceMetrics(ctx context.Context) {
@@ -117,7 +121,7 @@ func (idx *Indexer) refreshSourceMetrics(ctx context.Context) {
 	if !ok {
 		return
 	}
-	for _, repo := range idx.repos {
+	for _, repo := range idx.list() {
 		if ctx.Err() != nil {
 			return
 		}

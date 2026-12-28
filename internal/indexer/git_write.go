@@ -255,6 +255,8 @@ func (idx *Indexer) writeLocked(ctx context.Context, r RepoConfig, change GitCha
 	}
 	defer os.RemoveAll(tmp)
 	w := gitWrite{r: r, tmp: tmp, clone: filepath.Join(tmp, "repo")}
+	partialRemotes.Store(w.clone, r.URL)
+	defer partialRemotes.Delete(w.clone)
 
 	// Clone and push share what the deadline leaves after the check.
 	phase, stop := context.WithDeadline(ctx, deadline.Add(-gitWriteVerifyReserve))
@@ -350,7 +352,7 @@ func (w gitWrite) apply(phase, verify context.Context, change GitChange, author 
 			return GitWritten{Commit: commit, Revision: revision}, nil
 		}
 		slog.Info("branch moved during a Git write", "repo", w.r.Name, "path", change.Path, "attempt", attempt)
-		if w.r.WorkspaceID == "" || w.fileChanged(phase, tip, now, change.Path) {
+		if !w.r.Isolated() || w.fileChanged(phase, tip, now, change.Path) {
 			contested++
 		}
 		tip = now

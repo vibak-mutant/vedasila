@@ -34,6 +34,7 @@
 <span class="spacer"></span>
 <button type="button" class="focus" hidden aria-pressed="false" title="{{.T.focus_mode}}" aria-label="{{.T.focus_mode}}">{{template "icon-expand"}}</button>
 <button type="button" class="theme" hidden title="{{.T.theme}}" aria-label="{{.T.theme}}">{{template "icon-moon"}}</button>
+<a class="github" href="https://github.com/vibak-mutant/vedasila" rel="noopener noreferrer" title="GitHub" aria-label="GitHub">{{template "icon-github"}}</a>
 {{- if .SignedIn}}
 <span class="user" title="{{.User}}">{{.User}}</span>
 {{- if .Account}}
@@ -52,9 +53,13 @@
 {{- else if .Workspaces}}
 <p class="nav-title"><a href="/ui/">{{.T.workspaces}}</a></p>
 {{- end}}
+{{- if and .AddWorkspace (not .Workspace)}}
+<p class="add-workspace"><a href="{{.AddWorkspace}}">{{.T.ws_add}}</a></p>
+{{- end}}
 <button type="button" class="shelf-open" hidden>{{template "icon-star"}}<span>{{.T.favourites}} · <span class="count">0</span></span></button>
 {{- template "nodes" .Tree}}
 <button type="button" class="theme drawer-only" hidden>{{template "icon-moon"}}{{.T.theme}}</button>
+<div class="drawer-only"><a class="github" href="https://github.com/vibak-mutant/vedasila" rel="noopener noreferrer">{{template "icon-github"}}GitHub</a></div>
 {{- if .Account}}
 <p class="drawer-only"><a href="/ui/profile">{{.T.profile}}</a></p>
 {{- end}}
@@ -94,6 +99,18 @@
 <div class="prose">
 {{- if .Message}}
 <p>{{.Message}}</p>
+{{- end}}
+{{- if and .Unconnected .AddWorkspace}}
+<p><a class="button" href="{{.AddWorkspace}}">{{.T.ws_connect}}</a></p>
+{{- end}}
+{{- with .SignIn}}
+<p><a class="button" id="sign-in-again" href="{{.}}">{{$.T.key_sign_in}}</a></p>
+{{- end}}
+{{- with .NewWorkspace}}
+{{template "new-workspace" .}}
+{{- end}}
+{{- with .Status}}
+{{template "workspace-status" .}}
 {{- end}}
 {{- with .Filters}}
 <div class="search-page">{{template "filters" .}}<button type="submit" form="search-form">{{.T.search}}</button></div>
@@ -144,6 +161,7 @@
 {{define "icon-find"}}<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 17l5 5M19 10a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0"/></svg>{{end}}
 {{define "icon-star"}}<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/></svg>{{end}}
 {{define "icon-moon"}}<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z"/></svg>{{end}}
+{{define "icon-github"}}<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.9a3.4 3.4 0 0 0-.9-2.6c3.1-.4 6.4-1.5 6.4-7A5.4 5.4 0 0 0 20 4.8 5.1 5.1 0 0 0 19.9 1S18.7.6 16 2.5a13.4 13.4 0 0 0-7 0C6.3.6 5.1 1 5.1 1A5.1 5.1 0 0 0 5 4.8a5.4 5.4 0 0 0-1.5 3.8c0 5.4 3.3 6.6 6.4 7a3.4 3.4 0 0 0-.9 2.5V22"/></svg>{{end}}
 {{define "icon-person"}}<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21q0-7 8-7t8 7"/></svg>{{end}}
 {{define "icon-expand"}}<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M3 15v6h6M15 21h6v-6"/></svg>{{end}}
 
@@ -221,7 +239,7 @@
 <label for="key-name">{{$.T.key_name}}</label>
 <input id="key-name" name="name" value="{{.Name}}" maxlength="{{.MaxNameRunes}}" placeholder="{{$.T.key_name_example}}" required>
 <label for="key-days">{{$.T.key_days}}</label>
-<input id="key-days" name="days" type="number" min="1" max="{{.MaxDays}}" value="{{.Days}}" required>
+<input id="key-days" name="days" type="number" min="0" max="{{.MaxDays}}" value="{{.Days}}" required>
 <fieldset><legend>{{$.T.key_scopes}}</legend>
 {{- range .Scopes}}
 <label><input type="checkbox" name="scope" value="{{.Value}}"{{if .Selected}} checked{{end}}> {{.Title}}</label>
@@ -282,6 +300,9 @@
 <ul>{{$here := .Workspace.ID}}{{range .Workspaces}}<li data-find="{{.Find}}"><a href="{{.URL}}"{{if eq .ID $here}} aria-current="true"{{end}}>{{.Name}}</a></li>{{end}}</ul>
 <p class="find-none" role="status" hidden>{{.T.workspace_none}}</p>
 <a class="to-catalogue" href="/ui/">{{.T.workspace_catalogue}}</a>
+{{- if .AddWorkspace}}
+<a class="to-catalogue" href="{{.AddWorkspace}}">{{.T.ws_add}}</a>
+{{- end}}
 </div></details>
 {{- end}}
 
@@ -298,7 +319,55 @@
 {{- end}}
 </ul>
 <p class="find-none" role="status" hidden>{{.T.workspace_none}}</p>
+{{- if .AddWorkspace}}
+<p><a class="button" href="{{.AddWorkspace}}">{{.T.ws_add}}</a></p>
+{{- end}}
 </section>
+{{- end}}
+
+{{define "new-workspace" -}}
+<p>{{.T.ws_intro}}</p>
+{{- range .Warnings}}
+<p class="key-warning">{{.}}</p>
+{{- end}}
+<form class="key-form workspace-form" method="post" action="{{.Action}}" autocomplete="off">
+<input type="hidden" name="form" value="{{.Token}}">
+<label for="ws-name">{{.T.ws_name}}</label>
+<input id="ws-name" name="name" value="{{.Request.Name}}" maxlength="100" required{{with .NameError}} aria-invalid="true" aria-describedby="ws-name-error"{{end}}>
+{{- with .NameError}}
+<p id="ws-name-error" class="field-error" role="alert">{{.}}</p>
+{{- end}}
+<label for="ws-url">{{.T.ws_url}}</label>
+<input id="ws-url" name="url" value="{{.Request.URL}}" maxlength="512" inputmode="url" autocapitalize="none" spellcheck="false" required{{with .URLError}} aria-invalid="true" aria-describedby="ws-url-error"{{end}}>
+{{- with .URLError}}
+<p id="ws-url-error" class="field-error" role="alert">{{.}}</p>
+{{- end}}
+<label for="ws-branch">{{.T.ws_branch}}</label>
+<input id="ws-branch" name="branch" value="{{.Request.Branch}}" maxlength="200" autocapitalize="none" spellcheck="false" required{{with .BranchError}} aria-invalid="true" aria-describedby="ws-branch-error"{{end}}>
+{{- with .BranchError}}
+<p id="ws-branch-error" class="field-error" role="alert">{{.}}</p>
+{{- end}}
+<label for="ws-folder">{{.T.ws_folder}}</label>
+<input id="ws-folder" name="folder" value="{{.Request.Folder}}" maxlength="256" autocapitalize="none" spellcheck="false" aria-describedby="ws-folder-note{{if .FolderError}} ws-folder-error{{end}}"{{if .FolderError}} aria-invalid="true"{{end}}>
+<p id="ws-folder-note">{{.T.ws_folder_note}}</p>
+{{- with .FolderError}}
+<p id="ws-folder-error" class="field-error" role="alert">{{.}}</p>
+{{- end}}
+<button type="submit">{{.T.ws_create}}</button>
+</form>
+{{- range .Suspended}}
+<p class="notice">{{.}}</p>
+{{- end}}
+{{- end}}
+
+{{define "workspace-status" -}}
+<p class="{{if .Failed}}notice{{else}}workspace-state{{end}}" role="status">{{.State}}</p>
+{{- with .Open}}
+<p><a class="button" href="{{.}}">{{$.T.ws_open}}</a></p>
+{{- end}}
+{{- if .Waiting}}
+<p>{{.T.ws_reloads}}</p>
+{{- end}}
 {{- end}}
 
 {{define "tree-note" -}}
@@ -333,7 +402,7 @@
 <main>
 {{template "logo"}}
 <h1>VedaSila</h1>
-<p>{{.T.key_confirming}}</p>
+<p>{{or .Confirming .T.key_confirming}}</p>
 <p><a class="button" id="continue" href="{{.Continue}}">{{.T.key_continue}}</a></p>
 </main>
 </body>

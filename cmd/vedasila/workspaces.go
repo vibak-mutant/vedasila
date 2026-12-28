@@ -15,6 +15,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/vibak-mutant/vedasila/internal/catalog"
 	"github.com/vibak-mutant/vedasila/internal/config"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
 	"github.com/vibak-mutant/vedasila/internal/store"
@@ -124,10 +125,15 @@ func (s sourceSelection) describe(meta map[string]any) {
 // workspace. Several workspaces are covered only when the caller asks for all.
 func selectSources(idx *indexer.Indexer, repo, workspace string, all bool) (sourceSelection, error) {
 	repos := orderedRepos(idx)
-	selection := sourceSelection{repo: repo, explicit: hasWorkspaces(repos)}
+	selection := sourceSelection{repo: repo, explicit: namesWorkspaces(repos)}
 	if !selection.explicit {
-		if workspace != "" {
+		switch offered := idx != nil && offersWorkspaces(repos); {
+		case !offered && workspace != "":
 			return selection, errors.New("this installation has no workspaces: omit workspace")
+		case workspace != "" && workspace != catalog.DefaultID:
+			return selection, fmt.Errorf("unknown workspace: %s. Workspaces: %s", workspace, catalog.DefaultID)
+		case offered && all && (repo != "" || workspace != ""):
+			return selection, errors.New("all_workspaces cannot be combined with repo or workspace")
 		}
 		// An unknown repository selects nothing rather than everything.
 		for _, source := range repos {
@@ -187,15 +193,20 @@ func workspaceArgument(req mcp.CallToolRequest) (string, error) {
 // allWorkspacesArgument accepts nothing but a JSON boolean: a value which was
 // meant as a refusal must not widen a search.
 func allWorkspacesArgument(req mcp.CallToolRequest) (bool, error) {
-	value, exists := req.GetArguments()["all_workspaces"]
+	return boolArgument(req, "all_workspaces")
+}
+
+// boolArgument is false without the argument and refuses any other type.
+func boolArgument(req mcp.CallToolRequest, name string) (bool, error) {
+	value, exists := req.GetArguments()[name]
 	if !exists {
 		return false, nil
 	}
-	all, ok := value.(bool)
+	given, ok := value.(bool)
 	if !ok {
-		return false, errors.New("all_workspaces must be a boolean")
+		return false, fmt.Errorf("%s must be a boolean", name)
 	}
-	return all, nil
+	return given, nil
 }
 
 // connectionWorkspace returns the workspace which the connection sets for calls
@@ -227,11 +238,11 @@ func requestSources(idx *indexer.Indexer, req mcp.CallToolRequest) (sourceSelect
 		return sourceSelection{}, err
 	}
 	var all bool
-	if repos := orderedRepos(idx); hasWorkspaces(repos) {
+	if repos := orderedRepos(idx); idx != nil && offersWorkspaces(repos) {
 		if all, err = allWorkspacesArgument(req); err != nil {
 			return sourceSelection{}, err
 		}
-		if repo == "" && workspace == "" && !all {
+		if namesWorkspaces(repos) && repo == "" && workspace == "" && !all {
 			if workspace, err = connectionWorkspace(repos, req); err != nil {
 				return sourceSelection{}, err
 			}
@@ -251,7 +262,7 @@ func documentRepo(idx *indexer.Indexer, req mcp.CallToolRequest, write bool) (st
 		return "", err
 	}
 	repos := orderedRepos(idx)
-	if !hasWorkspaces(repos) {
+	if idx == nil || !offersWorkspaces(repos) {
 		if workspace != "" {
 			return "", errors.New("this installation has no workspaces: omit workspace")
 		}
@@ -266,6 +277,12 @@ func documentRepo(idx *indexer.Indexer, req mcp.CallToolRequest, write bool) (st
 	repo, err := searchRepoArgument(req)
 	if err != nil {
 		return "", err
+	}
+	if soleWorkspace(repos) {
+		if workspace != "" && workspace != catalog.DefaultID {
+			return "", fmt.Errorf("unknown workspace: %s. Workspaces: %s", workspace, catalog.DefaultID)
+		}
+		return soleDocumentRepo(repos, repo, write), nil
 	}
 	if repo == "" && workspace == "" {
 		if workspace, err = connectionWorkspace(repos, req); err != nil {
@@ -297,7 +314,7 @@ func documentRepo(idx *indexer.Indexer, req mcp.CallToolRequest, write bool) (st
 // withSource names the source of a document answer in its metadata. The text
 // keeps the format which clients and the smoke checks parse.
 func withSource(idx *indexer.Indexer, repo, file string, result *mcp.CallToolResult) *mcp.CallToolResult {
-	if source, ok := idx.FindRepo(repo); ok && source.WorkspaceID != "" {
+	if source, ok := idx.FindRepo(repo); ok && labelled(idx) {
 		result.Meta = mcp.NewMetaFromMap(map[string]any{"vedasila/source": map[string]any{
 			"workspace": source.WorkspaceID, "workspace_name": source.WorkspaceName, "repo": repo, "path": file,
 		}})
@@ -306,8 +323,8 @@ func withSource(idx *indexer.Indexer, repo, file string, result *mcp.CallToolRes
 }
 
 // sourceHeading labels the documents of one source in a list.
-func sourceHeading(source indexer.RepoConfig) string {
-	if source.WorkspaceID == "" {
+func sourceHeading(source indexer.RepoConfig, named bool) string {
+	if !named {
 		return source.Name
 	}
 	return "Workspace: " + workspaceLabel(source.WorkspaceID, source.WorkspaceName) + " | Repo: " + source.Name
@@ -328,7 +345,12 @@ func listWorkspacesHandler(idx *indexer.Indexer) server.ToolHandlerFunc {
 	}
 	return func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		workspaces := []workspace{}
-		for _, repo := range orderedRepos(idx) {
+		repos := orderedRepos(idx)
+		if len(repos) == 0 {
+			workspaces = append(workspaces, workspace{
+				workspaceRef: workspaceRef{ID: catalog.DefaultID, Name: catalog.DefaultName}, Sources: []source{}})
+		}
+		for _, repo := range repos {
 			if n := len(workspaces); n == 0 || workspaces[n-1].ID != repo.WorkspaceID {
 				workspaces = append(workspaces, workspace{workspaceRef: workspaceRef{ID: repo.WorkspaceID, Name: repo.WorkspaceName}})
 			}
@@ -368,7 +390,7 @@ func workspaceTool(tool mcp.Tool) mcp.Tool {
 	// The map of patch_section is shared by all servers of the process.
 	tool.InputSchema.Properties = maps.Clone(tool.InputSchema.Properties)
 	if oneDocumentTools[tool.Name] {
-		mcp.WithString("repo", mcp.Description("Repository name. Required unless the workspace has only one suitable source. It determines the workspace."))(&tool)
+		mcp.WithString("repo", mcp.Description("Repository name. Required unless the workspace has only one suitable source, or there is one workspace with a source knowledge-base. It determines the workspace."))(&tool)
 		mcp.WithString("workspace", mcp.Description("Workspace ID. Must match repo when both are given. Optional when only one workspace is configured."))(&tool)
 		if _, ok := tool.InputSchema.Properties["root"]; ok {
 			mcp.WithBoolean("root", mcp.Description("If true, path is relative to the root of the Git repository instead of the configured path. It must stay inside the client directory of the source."), mcp.DefaultBool(false))(&tool)
@@ -392,8 +414,11 @@ const (
 const workspaceInstructions = `Documents belong to workspaces, one for each client. Choose the workspace of the client in question with the argument workspace, or name a repo, which determines its workspace. If several workspaces are configured and the request does not tell which one is meant, ask the user instead of guessing. The settings of the connection can name a default workspace for calls without workspace, repo or all_workspaces. Arguments always take precedence over it. Set all_workspaces to true only when the question explicitly spans clients. It is independent of the category or scope, and scope all does not cover other workspaces. Documents of different workspaces can have the same path and headings: always cite the workspace and the repo of a result, and pass the repo of a result to the next call. A change has exactly one target. Name its repo whenever the workspace has several sources.`
 
 func instructionsFor(instructions string, repos []indexer.RepoConfig) string {
-	if !hasWorkspaces(repos) {
+	switch {
+	case !offersWorkspaces(repos):
 		return instructions
+	case soleWorkspace(repos):
+		return instructions + "\n\n" + soleWorkspaceInstructions
 	}
 	return strings.NewReplacer(sharedRepoDefaults+" ", "", personalSearchRepos+" ", "", " "+personalDocumentRepo, "").Replace(instructions) +
 		"\n\n" + workspaceInstructions

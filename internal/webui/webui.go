@@ -82,6 +82,12 @@ type Options struct {
 	// Keys lets readers who signed in through OIDC manage their personal keys.
 	// Nil does not offer it.
 	Keys KeyManager
+	// Workspaces lets accounts which may edit add workspaces. It requires Keys.
+	// Nil does not offer it.
+	Workspaces WorkspaceManager
+	// GlobalWrites tells that every client with access may edit documents, which
+	// the form for a workspace says.
+	GlobalWrites bool
 	// Open skips the sign-in, for an installation whose MCP endpoint is open too.
 	Open bool
 	// SessionKey encrypts the session cookie. Empty generates one per process.
@@ -106,8 +112,12 @@ type Handler struct {
 	keys     KeyManager    // nil when not offered
 	issues   *loginLimiter // attempts to make a key, by account
 	proxies  []netip.Prefix
-	markdown markdownRenderer
-	parses   *parses
+
+	manager      WorkspaceManager // nil when not offered
+	additions    *loginLimiter    // attempts to add a workspace, by account
+	globalWrites bool
+	markdown     markdownRenderer
+	parses       *parses
 	// passages cuts a file as indexing does. A field, for tests.
 	passages func(path, content string) []string
 	pictures *semaphore.Weighted // the bytes of the pictures being answered
@@ -144,6 +154,9 @@ func New(o Options) (*Handler, error) {
 		}
 		provider.owners = true
 	}
+	if o.Workspaces != nil && o.Keys == nil {
+		o.Workspaces = nil // only an account which may have keys can add one
+	}
 	sessions, err := newSessions(o.SessionKey, o.APIKey, oidcRules, o.SessionTTL, o.now)
 	if err != nil {
 		return nil, err
@@ -159,6 +172,7 @@ func New(o Options) (*Handler, error) {
 	h := &Handler{
 		source: o.Source, apiKey: o.APIKey, open: o.Open, oidc: provider, sessions: sessions,
 		keys: o.Keys, issues: newLoginLimiter(o.now),
+		manager: o.Workspaces, additions: newLoginLimiter(o.now), globalWrites: o.GlobalWrites,
 		searcher: o.Searcher, searches: semaphore.NewWeighted(maxParallelSearches),
 		limiter: newLoginLimiter(o.now), proxies: o.TrustedProxies, markdown: newMarkdown(), templates: templates,
 		parses: newParses(), passages: indexer.SourcePassages, labelMark: rand.Text(), pictures: semaphore.NewWeighted(pictureMemory),
@@ -214,6 +228,11 @@ func (h *Handler) routes() error {
 		h.handle("POST "+profilePath+"/keys", "profile", h.owned(h.forwardKeyForm))
 		h.handle("POST "+keyFlowPath, "profile", h.owned(h.issueKey))
 		h.handle("POST "+profilePath+"/keys/{id}/revoke", "profile", h.owned(h.revokeKey))
+	}
+	if h.keys != nil && h.manager != nil {
+		h.handle("GET "+newWorkspacePath, "workspace", h.protected(h.newWorkspace))
+		h.handle("POST "+workspaceFlowPath, "workspace", h.createWorkspace)
+		h.handle("GET "+statusPrefix+"{source}", "workspace", h.protected(h.status))
 	}
 	h.handle("GET /ui/", "other", h.protected(h.missing))
 	return nil

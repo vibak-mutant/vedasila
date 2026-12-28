@@ -43,8 +43,19 @@ type view struct {
 	// OIDC is the address which starts the sign-in through a provider, empty
 	// when that is not offered.
 	OIDC string
-	// Continue is where the browser goes on its own after the form for a key.
-	Continue string
+	// Continue is where the browser goes on its own after the form for a key, and
+	// Confirming what it says meanwhile, if not the text for keys.
+	Continue   string
+	Confirming string
+	// AddWorkspace links the form for a workspace, empty for a reader who cannot
+	// add one. NewWorkspace and Status are the pages of that form and its result,
+	// and SignIn starts the sign-in which the form needs.
+	AddWorkspace string
+	NewWorkspace *workspaceForm
+	Status       *workspaceStatus
+	SignIn       string
+	// Unconnected tells that no repository is connected yet.
+	Unconnected bool
 	// CanSignIn offers the key form of the login page.
 	CanSignIn bool
 	Repos     []link
@@ -136,6 +147,9 @@ func (h *Handler) shell(w http.ResponseWriter, r *http.Request, current string) 
 		if data.User == "" {
 			data.User = t[map[string]string{methodAPIKey: "user_api_key", methodOIDC: "user_oidc"}[current.Method]]
 		}
+	}
+	if session, ok, _ := h.sessions.read(r); ok && h.creator(session) {
+		data.AddWorkspace = newWorkspacePath
 	}
 	list := h.workspaces()
 	data.enter(list, workspaceOf(list, current))
@@ -243,15 +257,36 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repos := h.repos()
+	if len(repos) == 0 && h.manager != nil {
+		// A source may have been connected on another replica a moment ago.
+		if err := h.manager.Refresh(r.Context()); err == nil {
+			repos = h.repos()
+		}
+	}
 	if len(repos) == 0 {
-		h.message(w, r, h.shell(w, r, ""), http.StatusOK, "empty")
+		data := h.shell(w, r, "")
+		if h.manager == nil {
+			h.message(w, r, data, http.StatusOK, "empty")
+			return
+		}
+		data.Unconnected = true
+		h.message(w, r, data, http.StatusOK, "connect")
 		return
 	}
 	h.openRepository(w, r, repos[0])
 }
 
+// findKnown is find which asks the catalog once before it gives up.
+func (h *Handler) findKnown(r *http.Request, name string) (indexer.RepoConfig, bool) {
+	repo, ok := h.find(name)
+	if !ok && h.manager != nil && h.manager.Refresh(r.Context()) == nil {
+		repo, ok = h.find(name)
+	}
+	return repo, ok
+}
+
 func (h *Handler) repository(w http.ResponseWriter, r *http.Request) {
-	repo, ok := h.find(r.PathValue("repo"))
+	repo, ok := h.findKnown(r, r.PathValue("repo"))
 	if !ok {
 		h.missing(w, r)
 		return
@@ -328,7 +363,7 @@ func attachmentFolders(documents []document) folderNames {
 }
 
 func (h *Handler) page(w http.ResponseWriter, r *http.Request) {
-	repo, ok := h.find(r.PathValue("repo"))
+	repo, ok := h.findKnown(r, r.PathValue("repo"))
 	if !ok {
 		h.missing(w, r)
 		return

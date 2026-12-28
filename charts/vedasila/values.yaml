@@ -1,7 +1,7 @@
 image:
   repository: ghcr.io/vibak-mutant/vedasila
   # Clear digest to use tag (defaults to appVersion).
-  digest: sha256:37c2ff4a74e2b89879e8fcbc3098f5e2ef3469833bd96640c45ffac46dfa7aea
+  digest: ""
   tag: ""
   pullPolicy: IfNotPresent
 
@@ -22,7 +22,9 @@ ssh:
   privateKeyKey: ssh-privatekey
   knownHostsKey: known_hosts
 
-# Change the URL to a trusted repository before installing.
+# Change the URL to a trusted repository before installing. An image newer than
+# 1.1.0 also accepts [] and gets its first repository in the web interface, see
+# docs/workspaces.md.
 repositories:
   - name: handbook
     source_type: git
@@ -33,9 +35,9 @@ repositories:
 
 # Workspaces group the repositories by client, in the order of display. Each
 # repository belongs to exactly one and the first of a workspace is its primary
-# source. Empty keeps an installation without workspaces. They set the context
-# of work, not access rights: see docs/workspaces.md before you enable them.
-# Workspaces require an image newer than 1.0.0.
+# source. Empty puts every repository into one built-in workspace. They set the
+# context of work, not access rights: see docs/workspaces.md before you fill the
+# list. A filled list requires an image newer than 1.0.0.
 # Example: [{id: alpha, name: Alpha, sources: [handbook]}]
 workspaces: []
 

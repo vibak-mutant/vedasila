@@ -1,6 +1,6 @@
 # VedaSila on Kubernetes
 
-Chart 0.4.0 runs VedaSila 1.1.0. By default it provisions PostgreSQL 17 with pgvector, a CPU Ollama server and two persistent volumes. The application itself is stateless. No Atlas server or Kubernetes operator is required. The bundled services are single-instance deployments for a trusted environment. PostgreSQL uses the bootstrap administrator and an unencrypted cluster connection. Ollama has no API authentication. Restrict access with network policies. For production consider managed services with backups, TLS and failover.
+Chart 0.5.0 runs VedaSila 1.2.0. By default it provisions PostgreSQL 17 with pgvector, a CPU Ollama server and two persistent volumes. The application itself is stateless. No Atlas server or Kubernetes operator is required. The bundled services are single-instance deployments for a trusted environment. PostgreSQL uses the bootstrap administrator and an unencrypted cluster connection. Ollama has no API authentication. Restrict access with network policies. For production consider managed services with backups, TLS and failover.
 
 ## Install from a checkout
 
@@ -248,7 +248,8 @@ workspaces:
 - Workspaces are not access rights. Every reader reads all of them, and every
   credential that may edit can edit all of them, also those you add later.
 - The chart passes the list as `WORKSPACES_CONFIG`. An empty list, the default,
-  adds nothing to the manifest and keeps the behavior without workspaces.
+  adds nothing to the manifest: every repository belongs to one built-in
+  workspace, and clients need not name it.
 - The image check knows 1.0.0 only, by its digest and its tag. Make sure yourself
   that any other image supports workspaces.
 - Rendering fails for a duplicate ID, an unknown repository and a repository in
@@ -258,6 +259,18 @@ workspaces:
 
 [examples/workspaces.yaml](examples/workspaces.yaml) has the full set of
 dedicated and shared repositories. See the [guide](../../docs/workspaces.md).
+
+## Workspaces added in the web interface
+
+Editors can add workspaces in the web interface without a change of the values.
+This needs an image newer than 1.1.0, the web interface, single sign-on,
+PostgreSQL and [personal keys](../../docs/personal-keys.md) with editors. No
+value lists the repositories which editors may add. Private ones need a
+[credential bound to their server](../../docs/workspaces.md#repository-addresses-and-credentials)
+or `ssh.existingSecret` with their `known_hosts` lines.
+
+`repositories: []` installs without any source. The first one is then added in
+the web interface. See the [guide](../../docs/workspaces.md#add-a-workspace-in-the-web-interface).
 
 ## Storage
 

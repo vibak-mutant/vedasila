@@ -204,6 +204,7 @@ type VectorStore interface {
 	// Clear removes all chunks, heading rows and empty-file markers and
 	// releases every embedding-cache reference (refcount 0), atomically.
 	Clear(ctx context.Context) error
+	ClearMarker
 	// Len returns the total number of chunks.
 	Len(ctx context.Context) (int, error)
 	// HasSearchableRows reports whether searches can return any chunk. Rows

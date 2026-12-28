@@ -63,7 +63,9 @@ func boundRepos(arg string) string {
 		JOIN jsonb_to_recordset(` + arg + bindingRecords + " ON " + sameBinding + "))"
 }
 
-// PinSources is called once, before the store serves searches.
+// PinSources is called before the store serves searches and again when sources
+// are added. The list is replaced as a whole, so every query sees one of them;
+// a later list only ever holds more sources than an earlier one.
 func (s *PgvectorStore) PinSources(sources []SourceBinding) {
 	pinned := append([]SourceBinding{}, sources...)
 	s.sources.Store(&pinned)

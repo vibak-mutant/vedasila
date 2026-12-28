@@ -38,7 +38,9 @@ development. A standalone checkout has no dependency on that service.
   caller's revision and neighboring sections. Keep maintenance operations opt-in.
 - `internal/webui` renders the read-only web interface on the server. It reads
   the clone under the same path selection as other reads and must grant no more
-  than `/mcp`. The one exception is the `mkdocs.yml` above the configured path,
+  than `/mcp`. It changes two things only, both for a signed-in OIDC account:
+  personal keys and new workspaces. The one exception is the `mkdocs.yml` above
+  the configured path,
   which orders the menu: it is untrusted data, parsed into YAML nodes only and
   bounded in `nav.go`, and the exclusions apply to it. Repository text stays untrusted: keep raw HTML off, rewrite every
   link and picture address, load nothing from other origins and use no inline
@@ -67,9 +69,22 @@ development. A standalone checkout has no dependency on that service.
   Keep indexing concurrency bounded and search responsive during indexing.
   Apply repository visibility and corpus selection before limiting candidates.
   Check full-text fallback with the same filters when vector retrieval fails.
+- `internal/catalog` holds the workspaces and their sources, those of the
+  configuration and those added in the web interface. The configuration wins over
+  an added source, which is then suspended, never removed or rebound. Only an
+  account which may issue a key with Editing may add one, checked again after the
+  repository was read and with `prompt=none`. The editor chooses the server and
+  there is no limit of workspaces. Accept only a plain HTTPS or SSH address,
+  checked before any use of the network, and record nothing unless branch and
+  folder can be read. A Git credential which names no address goes to servers of
+  configured sources only (`indexer.LimitCredentials`); give every new way of
+  running Git the same environment. Never store a secret or show Git output. Keep the tables
+  outside the schema version. The indexer publishes immutable snapshots of its
+  sources; a source is never removed or changed in a running process. Sources of
+  an installation without a configured list share the index of earlier releases
+  (`SharedIndex`): do not pin or rebind it.
 - `internal/personalkey` holds the personal access keys, which `internal/webui`
-  lets a reader manage in a session with an OIDC account: the only state it
-  changes. Issue a key only after the provider confirmed, for that submission and
+  lets a reader manage in a session with an OIDC account. Issue a key only after the provider confirmed, for that submission and
   with `prompt=none`, a live session of the same account. Its age does not matter.
   Without that confirmation issue nothing. It replaces none of the checks of the
   owner, group, access, web session and form.

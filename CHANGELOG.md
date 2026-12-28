@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 - 2026-12-28
+
+- Personal access keys can be issued without an expiration date. Existing keys retain their expiration dates.
+- Accounts which may edit can add a workspace in the web interface from a name, a Git URL, a branch and a documents folder, without a change of the configuration or a restart. Any HTTPS or SSH repository can be added, without a limit of their number. See [workspaces](docs/workspaces.md#add-a-workspace-in-the-web-interface).
+- Git credential helpers and HTTP headers which name no URL, client certificates and the `default` entry of `~/.netrc` are now used only with the HTTPS servers of configured sources. For other HTTPS servers `GIT_ASKPASS`, `SSH_ASKPASS` and `core.askPass` are switched off. Bind a credential to its server with `credential.<url>.helper`. See [repository addresses and credentials](docs/workspaces.md#repository-addresses-and-credentials).
+- Every installation has a workspace. Without a configured list all sources are in the workspace `default`; MCP calls without `workspace` work as before until a second workspace exists. The index is kept.
+- An installation can start without any repository (`REPOS_CONFIG=[]`) and connect the first one in the web interface. The Helm chart accepts an empty list for images newer than 1.1.0.
+- The workspaces are recorded in two new PostgreSQL tables, `catalog_workspaces` and `catalog_sources`. Releases up to 1.1.0 ignore them.
+
 ## 1.1.0 - 2026-12-28
 
 ### Breaking changes

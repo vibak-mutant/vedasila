@@ -192,12 +192,12 @@ func newTestIndexer(st store.VectorStore, files fileProvider, emb docEmbedder, r
 		embedder:     emb,
 		store:        st,
 		sources:      sourceRegistry(),
-		repos:        repos,
 		indexing:     make(map[string]bool),
 		dirty:        make(map[string]bool),
 		atlasClients: map[string]*atlas.Client{},
 		atlasCache:   make(map[string]atlasDocCache),
 	}
+	idx.publish(repos)
 	if files != nil {
 		useFiles(idx, files)
 	}

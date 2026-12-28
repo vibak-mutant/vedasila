@@ -562,6 +562,21 @@ func TestPgPersonalKeysEditScopeUpgrade(t *testing.T) {
 		}
 	}
 	testScopeConstraint(t, pool)
+
+	record := keyRecord(11, keyOwner)
+	key, err := s.Create(ctx, record, 0)
+	if err != nil || !key.Expires.IsZero() {
+		t.Fatalf("create a key without expiration after upgrade: %v", err)
+	}
+	if _, active, err := s.Find(ctx, record.ID); err != nil || !active {
+		t.Fatalf("find a key without expiration: %v %v", active, err)
+	}
+	if err := s.Revoke(ctx, keyOwner, record.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, active, err := s.Find(ctx, record.ID); err != nil || active {
+		t.Fatalf("find a revoked key without expiration: %v %v", active, err)
+	}
 }
 
 func TestPgPersonalKeysEditScopeNewTable(t *testing.T) {
