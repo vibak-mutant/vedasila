@@ -19,7 +19,6 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/vibak-mutant/vedasila/internal/config"
 	"github.com/vibak-mutant/vedasila/internal/embedder"
-	glclient "github.com/vibak-mutant/vedasila/internal/gitlab"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
 	"github.com/vibak-mutant/vedasila/internal/metrics"
 	"github.com/vibak-mutant/vedasila/internal/store"
@@ -61,7 +60,7 @@ func TestRegexFailureDoesNotLogPattern(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	defer slog.SetDefault(prev)
 	st := store.NewMemoryStore()
-	idx := indexer.New(nil, st, nil, []indexer.RepoConfig{{Name: "manual"}})
+	idx := indexer.New(nil, st, []indexer.RepoConfig{{Name: "manual"}})
 	req := mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: map[string]any{"pattern": "[private-regex"}}}
 	res, err := regexScanHandler(st, idx)(t.Context(), req)
 	if err != nil || !res.IsError || !strings.Contains(buf.String(), "regex scan failed") || strings.Contains(buf.String(), "private-regex") {
@@ -91,21 +90,8 @@ func verifyMCPCorpusScope(t *testing.T, st store.VectorStore, hasHeadings bool) 
 		body     = "# Quartz\n\nquartz evidence"
 	)
 	rev := fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(body), body))))
-	var changed atomic.Bool
-	git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, rawPath, ok := strings.Cut(r.URL.Path, "/files/")
-		if !ok || !slices.Contains([]string{ops + "/raw", research + "/raw", archive + "/raw"}, rawPath) {
-			http.NotFound(w, r)
-			return
-		}
-		if changed.Load() {
-			fmt.Fprint(w, body+" changed")
-			return
-		}
-		fmt.Fprint(w, body)
-	}))
-	defer git.Close()
-	gl := glclient.New(git.URL, "fixture")
+	remote := newRepoFixture(t, indexer.RepoConfig{Name: mainRepo, URL: fixtureURL, Branch: "main"},
+		map[string]string{ops: body, research: body, archive: body})
 	fixtures := []struct {
 		repo, path string
 		vec        []float32
@@ -127,9 +113,9 @@ func verifyMCPCorpusScope(t *testing.T, st store.VectorStore, hasHeadings bool) 
 			t.Fatal(err)
 		}
 	}
-	idx := indexer.New(nil, st, gl, []indexer.RepoConfig{
-		{Name: mainRepo, Project: "example/manual", CorpusRoots: &store.CorpusRoots{Research: "docs/research/", Archive: "docs/archive/"}, Path: "docs", Exclude: []string{"docs/blocked"}},
-		{Name: "knowledge-base", Project: "example/help", Path: "docs"},
+	idx := indexer.New(nil, st, []indexer.RepoConfig{
+		{Name: mainRepo, URL: fixtureURL, Branch: "main", CorpusRoots: &store.CorpusRoots{Research: "docs/research/", Archive: "docs/archive/"}, Path: "docs", Exclude: []string{"docs/blocked"}},
+		{Name: "knowledge-base", URL: fixtureURL, Branch: "main", Path: "docs"},
 		{Name: "atlas", SourceType: "atlas_api"},
 	})
 	var degrade atomic.Bool
@@ -166,7 +152,7 @@ func verifyMCPCorpusScope(t *testing.T, st store.VectorStore, hasHeadings bool) 
 	defer rank.Close()
 	searcher := newSearcher(t, st, rank.URL)
 	searcher.emb = embedder.New(embedder.Options{BaseURL: tei.URL, Backend: embedder.BackendTEI, MaxDim: 2})
-	mcpServer := httptest.NewServer(server.NewStreamableHTTPServer(newMCPServer(config.Config{}, searcher, gl, idx, nil)))
+	mcpServer := httptest.NewServer(server.NewStreamableHTTPServer(newMCPServer(config.Config{}, searcher, idx, nil)))
 	defer mcpServer.Close()
 	c, err := client.NewStreamableHttpClient(mcpServer.URL, transport.WithHTTPBasicClient(mcpServer.Client()))
 	if err != nil {
@@ -417,7 +403,8 @@ func verifyMCPCorpusScope(t *testing.T, st store.VectorStore, hasHeadings bool) 
 		label["category"] != "research" || label["path"] != research || warning == "" {
 		t.Fatalf("read_section changed content or omitted category: %+v", read)
 	}
-	changed.Store(true)
+	remote.foreignCommit(research, body+" changed")
+	remote.freshClone()
 	stale := call("read_section", args)
 	if !stale.IsError || !strings.Contains(stale.Content[0].(mcp.TextContent).Text, "same tool and scope") {
 		t.Fatalf("changed revision was accepted: %+v", stale)
@@ -461,7 +448,7 @@ func verifyMCPCorpusScope(t *testing.T, st store.VectorStore, hasHeadings bool) 
 }
 
 func TestGitCorpusRoots(t *testing.T) {
-	idx := indexer.New(nil, nil, nil, []indexer.RepoConfig{
+	idx := indexer.New(nil, nil, []indexer.RepoConfig{
 		{Name: "docs", SourceType: "git", URL: "https://example.org/docs.git", Branch: "main", CorpusRoots: &store.CorpusRoots{Research: "notes/", Archive: "old/"}},
 		{Name: "other", SourceType: "git", URL: "https://example.org/other.git", Branch: "main"},
 	})
@@ -472,7 +459,7 @@ func TestGitCorpusRoots(t *testing.T) {
 }
 
 func TestSearchFilenamesFollowEachSource(t *testing.T) {
-	idx := indexer.New(nil, nil, nil, []indexer.RepoConfig{
+	idx := indexer.New(nil, nil, []indexer.RepoConfig{
 		{Name: "manual", Path: "manual/v1/", Exclude: []string{"manual/v1/private"}},
 		{Name: "plain", SourceType: "git", Path: "docs"},
 		{Name: "root"},
@@ -516,11 +503,12 @@ func TestSearchFilenamesFollowEachSource(t *testing.T) {
 func TestHeadingSearchPinnedFilename(t *testing.T) {
 	const body = "# Quartz\n\nExact detail."
 	rev := indexer.GitBlobID([]byte(body), 40)
-	_, gl := newFake(t, body)
+	newRepoFixture(t, indexer.RepoConfig{Name: "manual", URL: fixtureURL, Branch: "main", Path: "docs"},
+		map[string]string{"docs/docs/x.md": body})
 	st := &fakeStore{VectorStore: store.NewMemoryStore(), headings: []store.HeadingResult{
 		{Repo: "manual", Path: "docs/docs/x.md", Revision: rev, HeadingPath: "# Quartz", Level: 1},
 	}}
-	idx := indexer.New(nil, st, gl, []indexer.RepoConfig{{Name: "manual", Project: "example/manual", Path: "docs"}})
+	idx := indexer.New(nil, st, []indexer.RepoConfig{{Name: "manual", URL: fixtureURL, Branch: "main", Path: "docs"}})
 	tei := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "[[1,0]]")
 	}))

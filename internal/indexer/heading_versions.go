@@ -25,13 +25,13 @@ import (
 // This is independent of both Git blob identity and the embedding model.
 const HeadingParserVersion = 1
 
-// IsMarkdownPath identifies files with versioned GitLab headings.
+// IsMarkdownPath identifies files with versioned headings.
 func IsMarkdownPath(path string) bool {
 	return strings.EqualFold(filepath.Ext(path), ".md")
 }
 
-// GitLab's raw endpoint reads the branch, not the earlier tree snapshot.
-// A newer commit or a truncated response must never certify that snapshot.
+// Content that differs from the listed object, a newer version or a truncated
+// read, must never certify the listed snapshot.
 func matchesGitBlob(content []byte, id string) bool {
 	return id != "" && GitBlobID(content, len(id)) == id
 }

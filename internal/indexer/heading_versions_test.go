@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vibak-mutant/vedasila/internal/gitlab"
+	"github.com/vibak-mutant/vedasila/internal/sourcetree"
 	"github.com/vibak-mutant/vedasila/internal/store"
 	"github.com/vibak-mutant/vedasila/migrations"
 )
@@ -198,7 +198,7 @@ func TestPgHeadingTruncatedBlobKeepsPublishedDocument(t *testing.T) {
 	if r := idx.IndexRepo(ctx, testRepo, false); r.Err != nil {
 		t.Fatal(r.Err)
 	}
-	partial := strings.Repeat("x", gitlab.MaxFileSize)
+	partial := strings.Repeat("x", sourcetree.MaxFileSize)
 	oversized := gitTestFile(partial + "tail")
 	tree.set("a.md", oversized.sha, partial)
 	other := gitTestFile("# Neighbor\ntext")

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
+	"unicode"
 )
 
 // Entry describes one item in a complete listing. ID identifies the contents.
@@ -44,6 +45,31 @@ func NormalizeExclusions(dirs []string) ([]string, error) {
 		out[i] = dir
 	}
 	return out, nil
+}
+
+// NormalizeRoot returns a directory of a repository without its closing slash,
+// and an empty string for the whole repository.
+func NormalizeRoot(dir string) (string, error) {
+	if dir == "" || dir == "." {
+		return "", nil
+	}
+	dir = strings.TrimSuffix(dir, "/")
+	if !fs.ValidPath(dir) || dir == "." || dir != strings.TrimSpace(dir) ||
+		strings.ContainsFunc(dir, func(r rune) bool { return r == '\\' || unicode.IsControl(r) }) {
+		return "", errors.New("must be a clean directory relative to the repository root")
+	}
+	for part := range strings.SplitSeq(dir, "/") {
+		if strings.EqualFold(part, ".git") {
+			return "", errors.New("must not lead into the directory of Git itself")
+		}
+	}
+	return dir, nil
+}
+
+// Within reports whether a clean path is the normalized root or below it. It
+// compares whole segments: "clients/beta-2" is not within "clients/beta".
+func Within(path, root string) bool {
+	return root == "" || path == root || strings.HasPrefix(path, root+"/")
 }
 
 // IsExcluded checks a repository-relative path against normalized prefixes.

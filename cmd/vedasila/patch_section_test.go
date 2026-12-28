@@ -3,12 +3,11 @@ package main
 import (
 	"errors"
 	"maps"
-	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/client"
@@ -16,9 +15,6 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/vibak-mutant/vedasila/internal/config"
-	glclient "github.com/vibak-mutant/vedasila/internal/gitlab"
-	"github.com/vibak-mutant/vedasila/internal/indexer"
-	"github.com/vibak-mutant/vedasila/internal/store"
 )
 
 const patchDoc = `# Monitoring
@@ -105,12 +101,9 @@ func TestApplySectionPatch_UnknownOp(t *testing.T) {
 	}
 }
 
-func newPatchSectionMCP(t *testing.T, gl *glclient.Client) *client.Client {
+func newPatchSectionMCP(t *testing.T, f *pushFixture) *client.Client {
 	t.Helper()
-	st := store.NewMemoryStore()
-	idx := indexer.New(nil, st, gl, []indexer.RepoConfig{testRepo})
-	rx := &reindexer{closing: true}
-	mcpServer := newMCPServer(config.Config{EnableGitLabWrites: true}, &fusionSearcher{st: st}, gl, idx, rx)
+	mcpServer := newMCPServer(config.Config{EnableWrites: true}, &fusionSearcher{st: f.st}, f.idx, &reindexer{closing: true})
 	httpServer := httptest.NewServer(server.NewStreamableHTTPServer(mcpServer))
 	t.Cleanup(httpServer.Close)
 	c, err := connectSmokeMCP(t.Context(), httpServer.URL, "fixture", httpServer.Client())
@@ -131,13 +124,8 @@ func callPatchSection(t *testing.T, c *client.Client, args map[string]any) *mcp.
 }
 
 func TestPatchSectionMCPContract(t *testing.T) {
-	var gitLabRequests atomic.Int32
-	gitLab := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gitLabRequests.Add(1)
-		http.Error(w, "unexpected GitLab request", http.StatusBadRequest)
-	}))
-	t.Cleanup(gitLab.Close)
-	c := newPatchSectionMCP(t, glclient.New(gitLab.URL, "fixture"))
+	f := newDocFixture(t, map[string]string{"doc.md": patchDoc})
+	c := newPatchSectionMCP(t, f)
 
 	tools, err := c.ListTools(t.Context(), mcp.ListToolsRequest{})
 	if err != nil {
@@ -214,41 +202,43 @@ func TestPatchSectionMCPContract(t *testing.T) {
 			if !strings.Contains(message, "patch_section") || !strings.Contains(message, tc.field) || strings.Contains(message, privateValue) {
 				t.Errorf("expected a safe error identifying patch_section and %s, got %q", tc.field, message)
 			}
-			if n := gitLabRequests.Load(); n != 0 {
-				t.Fatalf("invalid request reached GitLab, total calls = %d", n)
+			if n := f.connects(); n != 0 {
+				t.Fatalf("invalid request reached the remote, connections = %d", n)
 			}
 		})
 	}
 }
 
+// patchOperationCases is the behaviour of patch_section on patchDoc, the same
+// for every writable source. competing means another writer changes the
+// Metrics section between the read and the write.
+var patchOperationCases = []struct {
+	name, op  string
+	content   string
+	drop      bool
+	competing bool
+	wantError string
+	want      string
+}{
+	{name: "replace body", op: "replace_body", content: "New table.", want: strings.Replace(patchDoc, "Old table.", "New table.", 1)},
+	{name: "replace keeps children", op: "replace", content: "## Logs\n\nChanged.\n\n### Loki\n\nLoki text.\n\n### Retention\n\nRetention text.", want: strings.Replace(patchDoc, "Old table.", "Changed.", 1)},
+	{name: "replace refuses missing children", op: "replace", content: "## Logs\n\nChanged.", wantError: "drop_children=true", want: patchDoc},
+	{name: "replace may explicitly drop children", op: "replace", content: "## Logs\n\nChanged.", drop: true, want: "# Monitoring\n\n## Logs\n\nChanged.\n\n## Metrics\n\nMetrics text.\n"},
+	{name: "append", op: "append", content: "After.", want: strings.Replace(patchDoc, "Old table.", "Old table.\n\nAfter.", 1)},
+	{name: "prepend", op: "prepend", content: "Before.", want: strings.Replace(patchDoc, "Old table.", "Before.\n\nOld table.", 1)},
+	{name: "delete without content", op: "delete", want: "# Monitoring\n\n## Metrics\n\nMetrics text.\n"},
+	{name: "delete ignores supplied content", op: "delete", content: "Ignored.", want: "# Monitoring\n\n## Metrics\n\nMetrics text.\n"},
+	{name: "preserves concurrent changes", op: "replace_body", content: "New table.", competing: true, want: strings.NewReplacer("Old table.", "New table.", "Metrics text.", "Concurrent metrics edit.").Replace(patchDoc)},
+}
+
 func TestPatchSectionMCPOperations(t *testing.T) {
-	for _, tc := range []struct {
-		name, op  string
-		content   string
-		drop      bool
-		competing bool
-		wantError string
-		want      string
-	}{
-		{name: "replace body", op: "replace_body", content: "New table.", want: strings.Replace(patchDoc, "Old table.", "New table.", 1)},
-		{name: "replace keeps children", op: "replace", content: "## Logs\n\nChanged.\n\n### Loki\n\nLoki text.\n\n### Retention\n\nRetention text.", want: strings.Replace(patchDoc, "Old table.", "Changed.", 1)},
-		{name: "replace refuses missing children", op: "replace", content: "## Logs\n\nChanged.", wantError: "drop_children=true", want: patchDoc},
-		{name: "replace may explicitly drop children", op: "replace", content: "## Logs\n\nChanged.", drop: true, want: "# Monitoring\n\n## Logs\n\nChanged.\n\n## Metrics\n\nMetrics text.\n"},
-		{name: "append", op: "append", content: "After.", want: strings.Replace(patchDoc, "Old table.", "Old table.\n\nAfter.", 1)},
-		{name: "prepend", op: "prepend", content: "Before.", want: strings.Replace(patchDoc, "Old table.", "Before.\n\nOld table.", 1)},
-		{name: "delete without content", op: "delete", want: "# Monitoring\n\n## Metrics\n\nMetrics text.\n"},
-		{name: "delete ignores supplied content", op: "delete", content: "Ignored.", want: "# Monitoring\n\n## Metrics\n\nMetrics text.\n"},
-		{name: "preserves concurrent changes", op: "replace_body", content: "New table.", competing: true, want: strings.NewReplacer("Old table.", "New table.", "Metrics text.", "Concurrent metrics edit.").Replace(patchDoc)},
-	} {
+	for _, tc := range patchOperationCases {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture, gl := newFake(t, patchDoc)
+			f := newDocFixture(t, map[string]string{"doc.md": patchDoc})
 			if tc.competing {
-				fixture.beforeCommit = func(f *fakeGitLab) {
-					f.content = strings.Replace(f.content, "Metrics text.", "Concurrent metrics edit.", 1)
-					f.commit++
-				}
+				f.raceCommits(1, `sed -i 's/Metrics text\./Concurrent metrics edit./' doc.md`)
 			}
-			c := newPatchSectionMCP(t, gl)
+			c := newPatchSectionMCP(t, f)
 			args := map[string]any{
 				"filename": "doc.md", "heading_path": "# Monitoring / ## Logs", "commit_message": "Update logs", "op": tc.op,
 			}
@@ -259,20 +249,22 @@ func TestPatchSectionMCPOperations(t *testing.T) {
 				args["drop_children"] = true
 			}
 			result := callPatchSection(t, c, args)
-			wantCommits := 1
+			wantCommits := 2 // the first one and the edit
+			if tc.competing {
+				wantCommits++
+			}
 			if tc.wantError != "" {
-				wantCommits = 0
+				wantCommits = 1
 				if !result.IsError || !strings.Contains(result.Content[0].(mcp.TextContent).Text, tc.wantError) {
 					t.Fatalf("expected MCP tool error containing %q, got %+v", tc.wantError, result)
 				}
 			} else if result.IsError {
 				t.Fatalf("expected successful edit, got %+v", result)
 			}
-			fixture.mu.Lock()
-			defer fixture.mu.Unlock()
-			if fixture.commits != wantCommits || fixture.content != tc.want {
-				t.Errorf("commits = %d, want %d\ncontent = %q, want %q", fixture.commits, wantCommits, fixture.content, tc.want)
+			if got := f.commits(); got != strconv.Itoa(wantCommits) {
+				t.Errorf("%s commits, want %d", got, wantCommits)
 			}
+			f.requireFile("doc.md", tc.want)
 		})
 	}
 }

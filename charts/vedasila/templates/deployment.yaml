@@ -2,7 +2,6 @@
 {{- $appImage := printf "%s:%s" $v.image.repository (default .Chart.AppVersion $v.image.tag) -}}
 {{- if $v.image.digest }}{{ $appImage = printf "%s@%s" $v.image.repository $v.image.digest }}{{ end -}}
 {{- $name := include "vedasila.name" . -}}
-{{- $cache := or $v.existingClaim $v.cache.enabled -}}
 {{- if and $v.postgresql.enabled $v.postgresql.externalUrl }}{{ fail "Disable postgresql.enabled to use postgresql.externalUrl" }}{{ end -}}
 {{- $url := $v.embedding.url -}}
 {{- if $v.ollama.enabled -}}
@@ -11,14 +10,48 @@
 {{- else if not $url }}{{ fail "External embedding requires embedding.url" }}{{ end -}}
 {{- if and $v.image.digest $v.image.tag }}{{ fail "Choose image.digest or image.tag, not both" }}{{ end -}}
 {{- if not $v.repositories }}{{ fail "Supply at least one repository" }}{{ end -}}
+{{- $sshSecret := $v.ssh.existingSecret -}}
+{{- if and $sshSecret (eq $sshSecret (include "vedasila.credentials" .)) }}{{ fail "Use a dedicated Secret for ssh.existingSecret: every entry of the credentials Secret becomes an environment variable" }}{{ end -}}
 {{- range $repo := $v.repositories }}
-{{- if and (eq $repo.source_type "git") (not $cache) }}{{ fail "Plain Git requires cache.enabled or existingClaim" }}{{ end }}
+{{- if and (not $sshSecret) (hasPrefix "ssh://" (lower (default "" $repo.url))) }}{{ fail (printf "Repository %s uses SSH: set ssh.existingSecret" $repo.name) }}{{ end }}
+{{- end }}
+{{- /* The server checks the workspaces as well. Failing here keeps the running pod. */}}
+{{- if $v.workspaces }}
+{{- $known := dict }}
+{{- range $repo := $v.repositories }}{{ $_ := set $known $repo.name true }}{{ end }}
+{{- $ids := dict }}
+{{- $owners := dict }}
+{{- range $workspace := $v.workspaces }}
+{{- if hasKey $ids $workspace.id }}{{ fail (printf "Workspace %s is listed twice" $workspace.id) }}{{ end }}
+{{- $_ := set $ids $workspace.id true }}
+{{- range $source := $workspace.sources }}
+{{- if not (hasKey $known $source) }}{{ fail (printf "Workspace %s names the unknown repository %s" $workspace.id $source) }}{{ end }}
+{{- if hasKey $owners $source }}{{ fail (printf "Repository %s belongs to the workspaces %s and %s" $source (get $owners $source) $workspace.id) }}{{ end }}
+{{- $_ := set $owners $source $workspace.id }}
+{{- end }}
+{{- end }}
+{{- range $repo := $v.repositories }}
+{{- if not (hasKey $owners $repo.name) }}{{ fail (printf "Repository %s belongs to no workspace" $repo.name) }}{{ end }}
+{{- end }}
 {{- end }}
 {{- $env := dict "MCP_HOST" "0.0.0.0" "MCP_PORT" "8000" "REPOS_CONFIG" (toJson $v.repositories) "GIT_CACHE_DIR" "/cache" "OLLAMA_URL" $url "OLLAMA_MODEL" $v.embedding.model "EMBEDDER_BACKEND" $v.embedding.backend "EMBEDDING_DIM" $v.embedding.dimension "VEDASILA_WEB" $v.webEnabled "RERANK_ENABLED" "false" }}
+{{- if $v.webSessionTTL }}{{ $_ := set $env "VEDASILA_WEB_SESSION_TTL" $v.webSessionTTL }}{{ end }}
+{{- if $v.webTrustedProxies }}{{ $_ := set $env "VEDASILA_WEB_TRUSTED_PROXIES" (join "," $v.webTrustedProxies) }}{{ end }}
+{{- if $v.workspaces }}{{ $_ := set $env "WORKSPACES_CONFIG" (toJson $v.workspaces) }}{{ end }}
 {{- range $key, $value := $v.extraEnv }}
-{{- if or (and (hasKey $env $key) (ne $key "RERANK_ENABLED")) (regexMatch "(?i)(PASSWORD|TOKEN|SECRET|API_KEY|DATABASE_URL|MCP_AUTH_DISABLED|PGPASSWORD)" $key) }}{{ fail (printf "Reserved environment key: %s" $key) }}{{ end }}
+{{- if or (and (hasKey $env $key) (ne $key "RERANK_ENABLED")) (regexMatch "(?i)(PASSWORD|TOKEN|SECRET|API_KEY|SESSION_KEY|DATABASE_URL|MCP_AUTH_DISABLED|PGPASSWORD)" $key) }}{{ fail (printf "Reserved environment key: %s" $key) }}{{ end }}
 {{- $_ := set $env $key $value }}
 {{- end }}
+{{- /* VedaSila 1.0.0 ignores the list and would serve all clients as one. Keep its
+digest and tag listed here when the chart pins a later release. */}}
+{{- if get $env "WORKSPACES_CONFIG" }}
+{{- $digest := toString (default "" $v.image.digest) }}
+{{- $tag := toString (default .Chart.AppVersion $v.image.tag) }}
+{{- if or (eq $digest "sha256:6160ada62e860fd33f7d3031d10437fb91e433b3317563d3ded48f70be6376a9") (and (not $digest) (eq $tag "1.0.0")) }}{{ fail "VedaSila 1.0.0 does not support workspaces: set image.digest to a release which does, or clear it and set image.tag" }}{{ end }}
+{{- end }}
+{{- /* Values reused from an older release lack the switch. */}}
+{{- $sharedKey := ne (toString $v.apiKeyEnabled) "false" }}
+{{- if and (not $sharedKey) (ne (toString (get $env "OAUTH_ENABLED")) "true") }}{{ fail "apiKeyEnabled: false requires extraEnv.OAUTH_ENABLED \"true\"" }}{{ end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,14 +63,10 @@ spec:
   minReadySeconds: 5
   progressDeadlineSeconds: 3600
   strategy:
-    {{- if $cache }}
-    type: Recreate
-    {{- else }}
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
       maxSurge: 1
-    {{- end }}
   selector:
     matchLabels:
       {{- include "vedasila.selector" . | nindent 6 }}
@@ -49,7 +78,9 @@ spec:
         vedasila.io/config-revision: {{ $v.configRevision | quote }}
     spec:
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 60
+      # The preStop delay, up to 75s to finish requests with editing enabled
+      # and a margin.
+      terminationGracePeriodSeconds: 105
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -112,7 +143,9 @@ spec:
           args:
             - |
               : "${DATABASE_URL:?DATABASE_URL required}"
+              {{- if $sharedKey }}
               : "${MCP_API_KEY:?MCP_API_KEY required}"
+              {{- end }}
               exec /usr/local/bin/vedasila
           securityContext:
             allowPrivilegeEscalation: false
@@ -131,7 +164,14 @@ spec:
             - name: {{ $key | quote }}
               value: {{ $value | toString | replace "$" "$$" | quote }}
             {{- end }}
-            {{- $keys := list "MCP_API_KEY" }}
+            {{- $keys := list }}
+            {{- if $sharedKey }}
+            {{- $keys = append $keys "MCP_API_KEY" }}
+            {{- else }}
+            # Overrides an entry of the credentials Secret.
+            - name: MCP_API_KEY
+              value: ""
+            {{- end }}
             {{- if $v.postgresql.enabled }}
             - name: DATABASE_URL
               value: "postgres://postgres@{{ $name }}-postgresql:5432/vedasila?sslmode=disable"
@@ -172,14 +212,28 @@ spec:
             timeoutSeconds: 10
           resources:
             {{- toYaml $v.resources | nindent 12 }}
-          {{- if $cache }}
           volumeMounts:
-            - name: cache
+            - name: git
               mountPath: /cache
-          {{- end }}
-      {{- if $cache }}
+            {{- if $sshSecret }}
+            - name: ssh
+              mountPath: /home/vedasila/.ssh
+              readOnly: true
+            {{- end }}
       volumes:
-        - name: cache
-          persistentVolumeClaim:
-            claimName: {{ default (printf "%s-cache" $name) $v.existingClaim | quote }}
-      {{- end }}
+        # Disposable Git clones. They are rebuilt from the remotes.
+        - name: git
+          emptyDir: {}
+        {{- if $sshSecret }}
+        # OpenSSH finds both files in the home directory of UID 10001. It
+        # accepts a key owned by root that the pod's group may read.
+        - name: ssh
+          secret:
+            secretName: {{ $sshSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $v.ssh.privateKeyKey | quote }}
+                path: id_ed25519
+              - key: {{ $v.ssh.knownHostsKey | quote }}
+                path: known_hosts
+        {{- end }}

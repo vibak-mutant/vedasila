@@ -32,15 +32,20 @@ func (f GitGeneration) validate() error {
 // maintenance queries see only committed files, even after a process crash.
 func (s *PgvectorStore) StageGitBatch(ctx context.Context, repo string, docs []Document) error {
 	return s.inModelTx(ctx, "stage Git batch", func(tx pgx.Tx) error {
+		if err := s.checkBinding(ctx, tx, repo); err != nil {
+			return err
+		}
 		return tx.SendBatch(ctx, chunkBatch("git_chunk_stage", repo, docs)).Close()
 	})
 }
 
 // DiscardGitStage never touches published chunks or their cache references.
 func (s *PgvectorStore) DiscardGitStage(ctx context.Context, repo, run string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM git_chunk_stage
-		WHERE repo=$1 AND ($2='' OR split_part(hash,'@',2)=$2)`, repo, run)
-	return err
+	return s.inSourceTx(ctx, "discard Git stage", repo, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM git_chunk_stage
+			WHERE repo=$1 AND ($2='' OR split_part(hash,'@',2)=$2)`, repo, run)
+		return err
+	})
 }
 
 // PublishGitFile consumes the staged generation in a single transaction.
@@ -52,6 +57,9 @@ func (s *PgvectorStore) PublishGitFile(ctx context.Context, repo string, file Gi
 	}
 	blob := TrackingVersion(file.Hash)
 	err := s.inModelTx(ctx, "publish Git file", func(tx pgx.Tx) error {
+		if err := s.checkBinding(ctx, tx, repo); err != nil {
+			return err
+		}
 		if err := swapGitChunks(ctx, tx, repo, file); err != nil {
 			return err
 		}

@@ -3,7 +3,10 @@ package indexer
 import "github.com/vibak-mutant/vedasila/internal/store"
 
 type publicConfirmation struct {
-	files     map[string]string
+	// files is the last confirmed snapshot. It is nil until the first
+	// confirmation and is never reset afterwards.
+	files map[string]string
+	// available is true while the last pass confirmed the source.
 	available bool
 }
 
@@ -26,13 +29,15 @@ func (idx *Indexer) isPublicSource(name string) bool {
 	return ok
 }
 
-// PublicSearchReady checks the Git sources served by the browser endpoint.
+// PublicSearchReady reports whether this process has confirmed every Git source
+// of the browser endpoint at least once. It gates readiness: a later failed poll
+// withdraws the source from anonymous search, not the pod from its Service.
 // Optional Atlas sources must not prevent the pod from serving MCP.
 func (idx *Indexer) PublicSearchReady() bool {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	for _, repo := range idx.repos {
-		if confirmation, enabled := idx.publicFiles[repo.Name]; enabled && !repo.IsAtlas() && !confirmation.available {
+		if confirmation, enabled := idx.publicFiles[repo.Name]; enabled && !repo.IsAtlas() && confirmation.files == nil {
 			return false
 		}
 	}

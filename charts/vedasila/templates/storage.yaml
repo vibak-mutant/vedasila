@@ -1,7 +1,6 @@
-{{- range $component := list "cache" "postgresql" "ollama" }}
+{{- range $component := list "postgresql" "ollama" }}
 {{- $cfg := index $.Values $component }}
-{{- $claim := ternary $.Values.existingClaim $cfg.existingClaim (eq $component "cache") }}
-{{- if and $cfg.enabled (not $claim) }}
+{{- if and $cfg.enabled (not $cfg.existingClaim) }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

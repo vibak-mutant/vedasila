@@ -53,7 +53,8 @@ func (s *PgvectorStore) EnsureAtlasDocuments(ctx context.Context, repo, source, 
 	if source == "" || revision == "" || len(rendered) == 0 {
 		return errors.New("empty Atlas document snapshot")
 	}
-	if _, err := s.pool.Exec(ctx, `WITH indexed AS (
+	return s.inSourceTx(ctx, "backfill Atlas documents", repo, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `WITH indexed AS (
 		SELECT min(hash) AS generation FROM chunks WHERE repo=$1
 		HAVING min(hash)=max(hash) AND split_part(min(hash), '@', 1)=$3
 		AND count(DISTINCT path)=$4 AND bool_and(path=ANY($5::text[]))
@@ -64,10 +65,11 @@ func (s *PgvectorStore) EnsureAtlasDocuments(ctx context.Context, repo, source, 
 	ON CONFLICT (repo) DO UPDATE SET source=EXCLUDED.source, generation=EXCLUDED.generation,
 		document_count=EXCLUDED.document_count, documents=EXCLUDED.documents
 	WHERE (atlas_documents.source, atlas_documents.generation) IS DISTINCT FROM (EXCLUDED.source, EXCLUDED.generation)`,
-		repo, source, revision, len(rendered), slices.Collect(maps.Keys(rendered)), rendered); err != nil {
-		return fmt.Errorf("backfill Atlas documents: %w", err)
-	}
-	return nil
+			repo, source, revision, len(rendered), slices.Collect(maps.Keys(rendered)), rendered); err != nil {
+			return fmt.Errorf("backfill Atlas documents: %w", err)
+		}
+		return nil
+	})
 }
 
 // LoadAtlasDocuments validates the generation in one MVCC snapshot. An old

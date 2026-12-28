@@ -15,7 +15,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
@@ -93,9 +92,9 @@ func TestSmokeSearchRetryBudget(t *testing.T) {
 
 func TestReadinessRequiresPublicVerification(t *testing.T) {
 	var indexReady atomic.Bool
-	var pool atomic.Pointer[pgxpool.Pool]
+	var index atomic.Pointer[store.PgvectorStore]
 	verified := false
-	probe := readinessHandler(&indexReady, &pool, func() bool { return verified })
+	probe := readinessHandler(&indexReady, &index, func() bool { return verified })
 	for _, step := range []struct {
 		indexed, verified bool
 		status            int
@@ -125,7 +124,7 @@ func TestClearIndexWithdrawsReadiness(t *testing.T) {
 	}
 	var indexReady atomic.Bool
 	indexReady.Store(true)
-	rx := &reindexer{ctx: t.Context(), idx: indexer.New(nil, st, nil, nil), ready: &indexReady}
+	rx := &reindexer{ctx: t.Context(), idx: indexer.New(nil, st, nil), ready: &indexReady}
 	result, err := clearHandler(st, rx)(t.Context(), mcp.CallToolRequest{})
 	if err != nil || result.IsError || indexReady.Load() {
 		t.Fatalf("clear did not withdraw readiness: %+v, %v", result, err)
@@ -405,7 +404,7 @@ func assertSmokeError(t *testing.T, err error, want string) {
 
 func TestSmokeDocumentHeaders(t *testing.T) {
 	const path = "docs/guide.md"
-	git := "File: **" + path + "** | last_commit_id: `" + strings.Repeat("ab", 20) + "`"
+	git := "File: **" + path + "** | revision: `" + strings.Repeat("ab", 20) + "`"
 	for _, tc := range []struct {
 		name, header, doc string
 		ok                bool
@@ -413,8 +412,8 @@ func TestSmokeDocumentHeaders(t *testing.T) {
 		{"Git", git, "body", true},
 		{"Atlas", "File: **" + path + "**", "body", true},
 		{"wrong path", "File: **docs/other.md**", "body", false},
-		{"missing SHA", "File: **" + path + "** | last_commit_id: ``", "body", false},
-		{"invalid SHA", "File: **" + path + "** | last_commit_id: `test`", "body", false},
+		{"missing SHA", "File: **" + path + "** | revision: ``", "body", false},
+		{"invalid SHA", "File: **" + path + "** | revision: `test`", "body", false},
 		{"truncated", "File: **" + path + "** | TRUNCATED", "body", false},
 		{"empty", git, " \n", false},
 	} {

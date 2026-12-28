@@ -1,0 +1,57 @@
+# Four clients in one installation. Alpha has a repository of its own, Beta and
+# Gamma are directories of a shared one and Delta has two repositories.
+# Workspaces do not restrict access, see docs/workspaces.md.
+repositories:
+  - name: alpha-kb
+    source_type: git
+    url: https://git.example.org/docs/alpha.git
+    remote_id: alpha
+    branch: main
+    path: docs
+    extensions: [".md"]
+  - name: beta-kb
+    source_type: git
+    url: https://git.example.org/docs/clients.git
+    # The same remote_id for every source of one Git repository.
+    remote_id: clients
+    client_root: clients/beta
+    branch: main
+    # From the root of the Git repository, not from client_root.
+    path: clients/beta/docs
+    extensions: [".md"]
+  - name: gamma-kb
+    source_type: git
+    url: https://git.example.org/docs/clients.git
+    remote_id: clients
+    client_root: clients/gamma
+    branch: main
+    path: clients/gamma/docs
+    extensions: [".md"]
+  - name: delta-infra
+    source_type: git
+    url: https://git.example.org/delta/infrastructure.git
+    remote_id: delta-infrastructure
+    branch: main
+    path: docs
+    extensions: [".md"]
+  - name: delta-ops
+    source_type: git
+    url: https://git.example.org/delta/operations.git
+    remote_id: delta-operations
+    branch: main
+    path: handbook
+    extensions: [".md"]
+workspaces:
+  - id: alpha
+    name: Alpha
+    sources: [alpha-kb]
+  - id: beta
+    name: Beta
+    sources: [beta-kb]
+  - id: gamma
+    name: Gamma
+    sources: [gamma-kb]
+  - id: delta
+    name: Delta
+    # The first source is the primary one: it gives the start page.
+    sources: [delta-infra, delta-ops]

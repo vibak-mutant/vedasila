@@ -11,29 +11,39 @@ import (
 	"github.com/vibak-mutant/vedasila/internal/store"
 )
 
+// corpusFilter covers one source, or all of them if repo is empty. Requests of
+// callers go through selectSources, which knows about workspaces.
 func corpusFilter(idx *indexer.Indexer, repo string, scope store.SearchScope) store.SearchFilter {
-	filter := store.SearchFilter{Scope: scope, Repos: []string{}, Roots: make(map[string]store.CorpusRoots)}
+	var sources []indexer.RepoConfig
 	if idx != nil {
 		for _, source := range idx.Repos() {
-			if repo != "" && source.Name != repo {
-				continue
+			if repo == "" || source.Name == repo {
+				sources = append(sources, source)
 			}
-			filter.Repos = append(filter.Repos, source.Name)
-			if prefix := path.Clean(source.Path); prefix != "." && !source.UsesSnapshot() {
-				if filter.Prefixes == nil {
-					filter.Prefixes = make(map[string]string)
-				}
-				filter.Prefixes[source.Name] = prefix
+		}
+	}
+	return sourcesFilter(sources, scope)
+}
+
+// sourcesFilter admits the given sources only. Without any it matches nothing.
+func sourcesFilter(sources []indexer.RepoConfig, scope store.SearchScope) store.SearchFilter {
+	filter := store.SearchFilter{Scope: scope, Repos: []string{}, Roots: make(map[string]store.CorpusRoots)}
+	for _, source := range sources {
+		filter.Repos = append(filter.Repos, source.Name)
+		if prefix := path.Clean(source.Path); prefix != "." && !source.UsesSnapshot() {
+			if filter.Prefixes == nil {
+				filter.Prefixes = make(map[string]string)
 			}
-			if len(source.Exclude) > 0 {
-				if filter.Exclude == nil {
-					filter.Exclude = make(map[string][]string)
-				}
-				filter.Exclude[source.Name] = source.Exclude
+			filter.Prefixes[source.Name] = prefix
+		}
+		if len(source.Exclude) > 0 {
+			if filter.Exclude == nil {
+				filter.Exclude = make(map[string][]string)
 			}
-			if !source.UsesSnapshot() && source.CorpusRoots != nil {
-				filter.Roots[source.Name] = *source.CorpusRoots
-			}
+			filter.Exclude[source.Name] = source.Exclude
+		}
+		if !source.UsesSnapshot() && source.CorpusRoots != nil {
+			filter.Roots[source.Name] = *source.CorpusRoots
 		}
 	}
 	return filter
@@ -71,6 +81,9 @@ func searchRepoArgument(req mcp.CallToolRequest) (string, error) {
 }
 
 type corpusEntry struct {
+	// Workspace and its name are empty in an installation without workspaces.
+	Workspace     string            `json:"workspace,omitempty"`
+	WorkspaceName string            `json:"workspace_name,omitempty"`
 	Repo          string            `json:"repo"`
 	Path          string            `json:"path"`
 	Category      store.SearchScope `json:"category"`
@@ -114,11 +127,18 @@ func describeSearchEntry(idx *indexer.Indexer, filter store.SearchFilter, repo, 
 	if err != nil || resolved != full {
 		return searchEntry{}, false
 	}
-	return searchEntry{corpusEntry: describeCorpusEntry(filter, repo, full), Filename: filename}, true
+	entry := searchEntry{corpusEntry: describeCorpusEntry(filter, repo, full), Filename: filename}
+	entry.Workspace, entry.WorkspaceName = source.WorkspaceID, source.WorkspaceName
+	return entry, true
 }
 
 func (e searchEntry) writeLabel(b *strings.Builder) {
-	fmt.Fprintf(b, "Repo: %s | File: **%s**\nCategory: %s\n", e.Repo, e.Filename, e.Category)
+	// Smoke checks, also those of earlier releases, expect this first line.
+	fmt.Fprintf(b, "Repo: %s | File: **%s**\n", e.Repo, e.Filename)
+	if e.Workspace != "" {
+		fmt.Fprintf(b, "Workspace: %s\n", workspaceLabel(e.Workspace, e.WorkspaceName))
+	}
+	fmt.Fprintf(b, "Category: %s\n", e.Category)
 	if e.Applicability != "" {
 		fmt.Fprintln(b, e.Applicability)
 	}
@@ -126,6 +146,10 @@ func (e searchEntry) writeLabel(b *strings.Builder) {
 
 func labelReadSection(idx *indexer.Indexer, repo, path, content string) *mcp.CallToolResult {
 	entry := describeCorpusEntry(corpusFilter(idx, repo, store.ScopeAll), repo, path)
+	if source, ok := idx.FindRepo(repo); ok && source.WorkspaceID != "" {
+		entry.Workspace, entry.WorkspaceName = source.WorkspaceID, source.WorkspaceName
+		content = sourceHeading(source) + "\n" + content
+	}
 	result := mcp.NewToolResultText(content)
 	result.StructuredContent = entry
 	return result

@@ -5,18 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	glclient "github.com/vibak-mutant/vedasila/internal/gitlab"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
+	"github.com/vibak-mutant/vedasila/internal/sourcetree"
 	"github.com/vibak-mutant/vedasila/internal/store"
 )
 
@@ -40,9 +37,9 @@ func (s *tocTestStore) ListCurrentHeadingsForFile(_ context.Context, repo, path 
 	return s.current, s.err
 }
 
-func testTOC(t *testing.T, gl *glclient.Client, s store.VectorStore, repo indexer.RepoConfig, file string) *mcp.CallToolResult {
+func testTOC(t *testing.T, s store.VectorStore, repo indexer.RepoConfig, file string) *mcp.CallToolResult {
 	t.Helper()
-	idx := indexer.New(nil, s, gl, []indexer.RepoConfig{repo})
+	idx := indexer.New(nil, s, []indexer.RepoConfig{repo})
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"filename": file, "repo": repo.Name, "max_depth": float64(2)}
 	result, err := getTOCHandler(s, idx)(t.Context(), req)
@@ -53,17 +50,14 @@ func testTOC(t *testing.T, gl *glclient.Client, s store.VectorStore, repo indexe
 }
 
 func TestExcludedPathsRefusedBeforeCacheOrSource(t *testing.T) {
-	var calls atomic.Int32
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		fmt.Fprint(w, "# Hidden")
-	}))
-	defer api.Close()
-	gl := glclient.New(api.URL, "fixture")
-	for _, source := range []string{"gitlab", "git"} {
-		repo := indexer.RepoConfig{Name: "manual", SourceType: source, Path: "docs", Exclude: []string{"docs/private"}}
+	f := newDocFixture(t, map[string]string{
+		"docs/private/file.md": "# Hidden\n", "docs/private/file.txt": "# Hidden\n", "docs/private-team/file.md": "# Team\n",
+	})
+	for _, source := range []string{"git", ""} {
+		repo := indexer.RepoConfig{Name: "manual", SourceType: source, URL: fixtureURL, Branch: "main", Path: "docs", Exclude: []string{"docs/private"}}
 		st := &tocTestStore{VectorStore: store.NewMemoryStore(), legacy: []store.HeadingRow{{HeadingPath: "# Hidden", Level: 1}}}
-		idx := indexer.New(nil, st, gl, []indexer.RepoConfig{repo})
+		idx := indexer.New(nil, st, []indexer.RepoConfig{repo})
+		connects := f.connects()
 		for _, file := range []string{"private/file.md", "docs/private/file.md", "public/../private/file.txt"} {
 			req := mcp.CallToolRequest{}
 			req.Params.Arguments = map[string]any{"repo": repo.Name, "filename": file, "root": strings.HasPrefix(file, "docs/"), "heading_path": "# Hidden"}
@@ -72,16 +66,18 @@ func TestExcludedPathsRefusedBeforeCacheOrSource(t *testing.T) {
 			} {
 				res, err := handler(t.Context(), req)
 				if err != nil || !res.IsError || !strings.Contains(res.Content[0].(mcp.TextContent).Text, "excluded") {
-					t.Errorf("%s %s did not reject %s: %+v, %v", source, name, file, res, err)
+					t.Errorf("%q %s did not reject %s: %+v, %v", source, name, file, res, err)
 				}
 			}
 		}
-		if calls.Load() != 0 || st.verified+st.unverified != 0 {
-			t.Errorf("%s touched excluded content", source)
+		if f.connects() != connects || st.verified+st.unverified != 0 {
+			t.Errorf("%q touched excluded content", source)
 		}
-		if _, _, _, err := resolveDocPath(idx, repo.Name, "private-team/file.md", false); err != nil {
-			t.Errorf("similarly named sibling rejected: %v", err)
+		// The sibling is read from the source, which proves that it was reachable.
+		if failed, text := f.call(getDocumentHandler(idx), map[string]any{"repo": repo.Name, "filename": "private-team/file.md"}); failed || !strings.HasSuffix(text, "# Team\n") {
+			t.Errorf("%q: similarly named sibling rejected: %s", source, text)
 		}
+		f.freshClone()
 	}
 }
 
@@ -94,29 +90,31 @@ func TestTOCRejectsLegacyDuplicatePaths(t *testing.T) {
 		{HeadingPath: key + " [2]", Level: 2, LineStart: 3, LineEnd: 7},
 		{HeadingPath: key + " [3]", Level: 2, LineStart: 7, LineEnd: 9},
 	}
-	_, gl := newFake(t, doc)
+	newDocFixture(t, map[string]string{"doc.MD": doc})
 	for _, failure := range []error{nil, errors.New("unavailable")} {
 		s := &tocTestStore{legacy: legacy, err: failure}
 		if failure != nil {
 			s.current = legacy // rows accompanying an error are untrusted
 		}
-		r := testTOC(t, gl, s, testRepo, "doc.MD")
+		r := testTOC(t, s, testRepo, "doc.MD")
 		if r.IsError || r.Content[0].(mcp.TextContent).Text != want || s.unverified != 0 || s.verified != 1 {
 			t.Fatalf("unsafe TOC during migration: %+v, lookups %+v", r, s)
 		}
 	}
 	// A store with no version support must not bypass the check.
 	plain := struct{ store.VectorStore }{&tocTestStore{legacy: legacy}}
-	if r := testTOC(t, gl, plain, testRepo, "doc.MD"); r.IsError || r.Content[0].(mcp.TextContent).Text != want {
+	if r := testTOC(t, plain, testRepo, "doc.MD"); r.IsError || r.Content[0].(mcp.TextContent).Text != want {
 		t.Fatalf("unverified store returned stale TOC: %+v", r)
 	}
-	if got := editAtHeading(t, doc, key+" [2]", "delete", "", false, ""); got != "# A\n  ## Plan\nfirst\n## Plan\nsecond\n### Hidden\nchild" {
+	f := newEditFixture(t)
+	if got := editAtHeading(t, f, doc, key+" [2]", "delete", "", false, ""); got != "# A\n  ## Plan\nfirst\n## Plan\nsecond\n### Hidden\nchild" {
 		t.Fatalf("new suffix targets wrong heading: %q", got)
 	}
-	editAtHeading(t, doc, key+" [3]", "delete", "", false, "heading not found")
+	editAtHeading(t, f, doc, key+" [3]", "delete", "", false, "heading not found")
 }
 
 func TestTOCVersionScope(t *testing.T) {
+	newDocFixture(t, map[string]string{"doc.MD": "# fallback", "doc.txt": "# fallback"})
 	for _, tc := range []struct {
 		repo       indexer.RepoConfig
 		file, path string
@@ -126,14 +124,13 @@ func TestTOCVersionScope(t *testing.T) {
 		{indexer.RepoConfig{Name: "atlas", SourceType: "atlas_api"}, "doc.MD", "# legacy"},
 	} {
 		s := &tocTestStore{legacy: []store.HeadingRow{{HeadingPath: "# legacy", Level: 1, LineEnd: 3}}, current: []store.HeadingRow{{HeadingPath: "# current", Level: 1, LineEnd: 3}}}
-		_, gl := newFake(t, "# fallback")
-		r := testTOC(t, gl, s, tc.repo, tc.file)
+		r := testTOC(t, s, tc.repo, tc.file)
 		if r.IsError || r.Content[0].(mcp.TextContent).Text != "- "+tc.path+" (lines 1–3)\n" {
 			t.Errorf("wrong source for %s/%s: %+v", tc.repo.Name, tc.file, r)
 		}
 	}
-	_, gl := newFake(t, "# prefix\n"+strings.Repeat("x", glclient.MaxFileSize))
-	if r := testTOC(t, gl, &tocTestStore{}, testRepo, "doc.MD"); !r.IsError {
+	newDocFixture(t, map[string]string{"doc.MD": "# prefix\n" + strings.Repeat("x", sourcetree.MaxFileSize)})
+	if r := testTOC(t, &tocTestStore{}, testRepo, "doc.MD"); !r.IsError || !strings.Contains(r.Content[0].(mcp.TextContent).Text, "size limit") {
 		t.Errorf("accepted truncated TOC: %+v", r)
 	}
 }
@@ -158,6 +155,7 @@ func TestTOCLookupFailure(t *testing.T) {
 }
 
 func TestSectionHandlersRejectAmbiguousListBody(t *testing.T) {
+	f := newEditFixture(t)
 	for _, body := range []string{
 		"- item\n\n  ~~~\n  example\n # B\nkeep\n\n~~~text\nother\n~~~",
 		"- item\n #123\n  ~~~\n # Section\ntext\n~~~md\nexample\n~~~",
@@ -172,16 +170,17 @@ func TestSectionHandlersRejectAmbiguousListBody(t *testing.T) {
 		"> ~~~xml\n> <![CDATA[\n> ~~~\n\n- item\n  ~~~\n\n<div></div>\n<!--\n]]>\n<pre>\n-->\n# B\nkeep\n\n    </pre>\n\n~~~md\nexample\n~~~",
 	} {
 		for _, op := range []string{"replace_body", "replace", "delete"} {
-			editAtHeading(t, "# A\n"+body, "# A", op, "new", true, "possible heading")
+			editAtHeading(t, f, "# A\n"+body, "# A", op, "new", true, "possible heading")
 		}
-		editAtHeading(t, "# A\nold\n# End\ntail", "# A", "replace_body", body, false, "heading")
+		editAtHeading(t, f, "# A\nold\n# End\ntail", "# A", "replace_body", body, false, "heading")
 	}
 	for _, input := range []string{"  ## Plan", "# A\n\n  ## Plan"} {
-		editAtHeading(t, "# A\nold\n# End\ntail", "# A", "replace_body", input, false, "heading")
+		editAtHeading(t, f, "# A\nold\n# End\ntail", "# A", "replace_body", input, false, "heading")
 	}
 }
 
 func TestSectionHandlersAllowListCodeAfterExit(t *testing.T) {
+	f := newEditFixture(t)
 	const closed = "- item\n\n    ~~~text\n    example\n    ~~~\n\n"
 	const comment = "\n\n<!--\n# B\n-->"
 	for _, body := range []string{
@@ -191,14 +190,14 @@ func TestSectionHandlersAllowListCodeAfterExit(t *testing.T) {
 		"- item\n  ~~~\nplain\n<!--\nx < y\n# B\n-->\n~~~md\nexample\n~~~",
 		"> ~~~xml\n> <![CDATA[\n> ~~~\n\n- item\n  ~~~\n\n<div></div>\n<!--\nx < y\n# B\n-->\n~~~md\nexample\n~~~",
 	} {
-		checkSafeListBody(t, body)
+		checkSafeListBody(t, f, body)
 	}
 }
 
-func checkSafeListBody(t *testing.T, body string) {
+func checkSafeListBody(t *testing.T, f *pushFixture, body string) {
 	t.Helper()
 	const tail = "\n\n# End\ntail"
-	doc := editAtHeading(t, "# A\nold"+tail, "# A", "replace_body", body, false, "")
+	doc := editAtHeading(t, f, "# A\nold"+tail, "# A", "replace_body", body, false, "")
 	if doc != "# A\n\n"+body+tail {
 		t.Fatalf("inserted body or neighbor changed: %q", doc)
 	}
@@ -207,7 +206,7 @@ func checkSafeListBody(t *testing.T, body string) {
 		{"replace", "# New", "# New" + tail},
 		{"delete", "", "# End\ntail"},
 	} {
-		if got := editAtHeading(t, doc, "# A", tc.op, tc.replacement, false, ""); got != tc.want {
+		if got := editAtHeading(t, f, doc, "# A", tc.op, tc.replacement, false, ""); got != tc.want {
 			t.Errorf("%s changed neighboring section: %q", tc.op, got)
 		}
 	}

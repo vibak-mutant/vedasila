@@ -10,7 +10,7 @@ var (
 	// @metric description Duration in seconds of an embedding call including retries.
 	// @metric calculation Observe elapsed time from entry to return of the embedder retry loop.
 	// @label pool Configured embedder pool, typically index, search or default.
-	// @label status Final embedding outcome after retries: ok or error.
+	// @label status Final embedding outcome after retries: ok, error or cancelled by the caller.
 	EmbedRequestDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "mcp_kb_embed_request_duration_seconds",
@@ -42,7 +42,7 @@ var (
 		[]string{"pool"},
 	)
 
-	// @metric description Completed GitLab chunk indexing batches by outcome.
+	// @metric description Completed Git chunk indexing batches by outcome.
 	// @metric calculation Increment once after inserting a batch, or once on embedding or insertion failure.
 	// @label repo Source name from the configured REPOS_CONFIG list.
 	// @label status Result of the indexing batch: success or error.
@@ -54,7 +54,7 @@ var (
 		[]string{"repo", "status"},
 	)
 
-	// @metric description GitLab chunks processed by successful batch insert operations.
+	// @metric description Git chunks processed by successful batch insert operations.
 	// @metric calculation Add the size of each successful batch after insertion, before file generation promotion.
 	// @label repo Source name from the configured REPOS_CONFIG list.
 	IndexChunksTotal = promauto.NewCounterVec(
@@ -70,7 +70,7 @@ var (
 	// original text.
 	//   - Unit: texts (count), per embedded text, not per batch.
 	//   - kind="chunk": incremented in internal/indexer when a chunk batch
-	//     is embedded (GitLab indexEntries embed workers, indexAtlas), once
+	//     is embedded (Git indexEntries embed workers, indexAtlas), once
 	//     per chunk whose embed text differs from its text. A batch that is
 	//     retried in a later cycle is counted again.
 	//   - kind="heading": incremented in HeadingWorker.processBatch once per
@@ -178,6 +178,19 @@ var (
 			Help: "Heading rows that failed to receive an embedding (per-row).",
 		},
 		[]string{"repo"},
+	)
+
+	// @metric description Writes to Git sources through the MCP tools create_document, update_document, delete_document, patch_section and insert_section on this process.
+	// @metric calculation Incremented once per write that starts, after its outcome is determined. A file extension the source does not serve or a path outside the source path counts as refused. Calls stopped before the write starts are not counted: a missing argument, an empty commit message, input that fails the tool's own check, an unknown or read-only source, an excluded directory and path traversal. A push reported as rejected whose commit is in the branch counts as ok; a create, update or delete whose push is rejected while the branch cannot be read counts as error.
+	// @label repo Source name from the configured REPOS_CONFIG list.
+	// @label op Write operation: create, update, delete, patch or insert.
+	// @label outcome ok, refused, conflict, rejected (not accepted by the Git server), unknown (the branch cannot tell whether the write was applied) or error.
+	GitWrites = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "mcp_kb_git_writes_total",
+			Help: "Writes to Git sources by operation and outcome.",
+		},
+		[]string{"repo", "op", "outcome"},
 	)
 
 	// --- Heading-index observability ---

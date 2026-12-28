@@ -7,18 +7,17 @@ import (
 	"path"
 	"strings"
 
-	"github.com/vibak-mutant/vedasila/internal/gitlab"
 	"github.com/vibak-mutant/vedasila/internal/sourcetree"
 )
 
-// Document identifies the bytes actually read. A write precondition is never
-// a search revision. An incomplete preview carries neither kind of identity.
+// Document identifies the bytes actually read. Revision names the content and
+// is the precondition of a file update or delete, whether it comes from a read
+// or a search result. An incomplete preview carries none.
 type Document struct {
-	Content      []byte
-	Revision     string
-	LastCommitID string
-	Truncated    bool
-	Pinned       bool
+	Content   []byte
+	Revision  string
+	Truncated bool
+	Pinned    bool
 }
 
 type documentReader func(context.Context, RepoConfig, string, string) (Document, error)
@@ -33,14 +32,8 @@ type sourceAdapter interface {
 type fileSource struct {
 	list func(context.Context, RepoConfig) ([]sourcetree.Entry, error)
 	documentReader
-	// Only sources with a local history cache need these hooks.
-	cache *revisionCache
-}
-
-type revisionCache struct {
-	stage    func(context.Context, RepoConfig, []sourcetree.Entry) error
-	finish   func(context.Context, RepoConfig, map[string]string) error
-	readBlob func(context.Context, RepoConfig, string) ([]byte, error)
+	// Set by sources that can read a listed object directly from a snapshot.
+	blob func(context.Context, RepoConfig, string) ([]byte, error)
 }
 
 func (s fileSource) read(ctx context.Context, r RepoConfig, name, revision string) (Document, error) {
@@ -60,29 +53,12 @@ func (a atlasSource) read(ctx context.Context, r RepoConfig, name, revision stri
 	}
 	body, ok := docs.docs[name]
 	if !ok {
-		return Document{}, fmt.Errorf("atlas document %q not found in repo %q", name, r.Name)
+		return Document{}, fmt.Errorf("%w: atlas document %q in repo %q", ErrDocumentNotFound, name, r.Name)
 	}
 	return Document{Content: []byte(body), Revision: docs.contentHash}, nil
 }
 func (a atlasSource) sync(ctx context.Context, idx *Indexer, r RepoConfig, force bool) Result {
 	return idx.indexAtlas(ctx, r, force)
-}
-
-type gitLabClient struct{ *gitlab.Client }
-
-func (gl gitLabClient) read(ctx context.Context, r RepoConfig, name, revision string) (Document, error) {
-	data, commit, truncated, err := gl.GetFileRawWithCommit(ctx, r.Project, name, r.Branch)
-	if err != nil {
-		return Document{}, err
-	}
-	if truncated {
-		return Document{Content: data, Truncated: true}, nil
-	}
-	size := len(revision)
-	if size == 0 {
-		size = 40
-	}
-	return Document{Content: data, Revision: GitBlobID(data, size), LastCommitID: commit}, nil
 }
 
 // Registration also declares whether all documents share a snapshot identity.
@@ -94,42 +70,17 @@ type sourceDefinition struct {
 
 func sourceRegistry() map[string]sourceDefinition {
 	return map[string]sourceDefinition{
-		"gitlab":    {open: gitLabSource},
-		"git":       {open: cachedGitSource},
+		"git":       {open: cloneSource},
 		"atlas_api": {open: func(idx *Indexer) sourceAdapter { return atlasSource{idx} }, snapshotName: "Atlas"},
 	}
 }
 
-func gitLabSource(idx *Indexer) sourceAdapter {
-	if idx.gitlab == nil {
-		return nil
-	}
+func cloneSource(idx *Indexer) sourceAdapter {
 	return fileSource{
-		list: func(ctx context.Context, r RepoConfig) ([]sourcetree.Entry, error) {
-			return idx.gitlab.ListTree(ctx, r.Project, r.Branch, r.Path, r.Extensions, r.Exclude)
-		},
-		documentReader: idx.gitlab.read,
-	}
-}
-
-func cachedGitSource(idx *Indexer) sourceAdapter {
-	return fileSource{
-		list: gitTree,
-		documentReader: func(ctx context.Context, r RepoConfig, name, rev string) (Document, error) {
-			data, version, err := idx.readGitDocument(ctx, r, name, rev)
-			if err != nil {
-				return Document{}, err
-			}
-			if !matchesGitBlob(data, version) {
-				return Document{}, errors.New("Git cache revision mismatch")
-			}
-			return Document{Content: data, Revision: version, Pinned: true}, nil
-		},
-		cache: &revisionCache{
-			stage: stageGitFiles, finish: finishGitFiles,
-			readBlob: func(ctx context.Context, r RepoConfig, id string) ([]byte, error) {
-				return gitBlob(ctx, r.gitDirectory(), id)
-			},
+		list:           gitTree,
+		documentReader: idx.readGitDocument,
+		blob: func(ctx context.Context, r RepoConfig, id string) ([]byte, error) {
+			return gitBlob(ctx, r.gitDirectory(), id)
 		},
 	}
 }
@@ -142,7 +93,7 @@ func (r RepoConfig) SnapshotName() string { return sourceRegistry()[r.sourceKey(
 
 func (r RepoConfig) sourceKey() string {
 	if r.SourceType == "" {
-		return "gitlab"
+		return "git"
 	}
 	return r.SourceType
 }
@@ -163,7 +114,8 @@ func (idx *Indexer) sourceFor(r RepoConfig) (sourceAdapter, error) {
 }
 
 // ResolvePath applies the same selection to reads, heading lookups and edits.
-// Root bypasses the configured prefix only. Snapshots use model-relative names.
+// Root bypasses the configured prefix, but never the client directory. Snapshots
+// use model-relative names.
 func (r RepoConfig) ResolvePath(name string, root bool) (string, error) {
 	clean := path.Clean(name)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) || strings.ContainsRune(clean, 0) {
@@ -174,6 +126,9 @@ func (r RepoConfig) ResolvePath(name string, root bool) (string, error) {
 	}
 	if clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) || sourcetree.IsExcluded(clean, r.Exclude) {
 		return "", errors.New("document path excluded by repository configuration")
+	}
+	if !r.inClient(clean) {
+		return "", errors.New("document path outside the client directory of the source")
 	}
 	return clean, nil
 }
@@ -208,8 +163,8 @@ func (idx *Indexer) ReadDocument(ctx context.Context, repo, name, revision strin
 }
 
 func (s fileSource) readTreeEntry(ctx context.Context, r RepoConfig, e sourcetree.Entry) ([]byte, error) {
-	if s.cache != nil {
-		data, err := s.cache.readBlob(ctx, r, e.ID)
+	if s.blob != nil {
+		data, err := s.blob(ctx, r, e.ID)
 		if err != nil {
 			return nil, err
 		}

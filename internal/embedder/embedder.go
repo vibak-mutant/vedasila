@@ -379,7 +379,11 @@ func (e *Embedder) doWithRetry(ctx context.Context, body []byte, shouldRetry fun
 	defer func() {
 		metrics.EmbedInflight.WithLabelValues(e.poolLabel).Dec()
 		status := "ok"
-		if finalErr != nil {
+		switch {
+		case errors.Is(finalErr, context.Canceled):
+			// The caller left: not a failure of the backend.
+			status = "cancelled"
+		case finalErr != nil:
 			status = "error"
 		}
 		metrics.EmbedRequestDuration.WithLabelValues(e.poolLabel, status).Observe(time.Since(start).Seconds())
@@ -450,15 +454,24 @@ func (e *Embedder) doOnce(ctx context.Context, ep *endpoint, path string, body [
 	if e.backend == BackendTEI {
 		var arr [][]float32
 		if err := dec.Decode(&arr); err != nil {
-			return nil, errors.New("invalid TEI embedding response")
+			return nil, e.badResponse(ctx, "TEI")
 		}
 		return arr, nil
 	}
 	var out ollamaEmbedResponse
 	if err := dec.Decode(&out); err != nil {
-		return nil, errors.New("invalid ollama embedding response")
+		return nil, e.badResponse(ctx, "ollama")
 	}
 	return out.Embeddings, nil
+}
+
+// badResponse says why a response body could not be read. An ended request cuts
+// the body off, which says nothing about the backend.
+func (e *Embedder) badResponse(ctx context.Context, format string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s embed request cancelled: %w", e.backend, err)
+	}
+	return fmt.Errorf("invalid %s embedding response", format)
 }
 
 // backoff waits retryBase * 2^attempt (1s, 2s with the default base).

@@ -11,12 +11,13 @@ For Kubernetes, [install with Helm](../charts/vedasila/README.md).
 ## Find and verify answers
 
 - [Choose an MCP tool](search.md#choosing-a-tool) and [verify a result](sources.md#reading-a-search-result) at its indexed revision.
-- [Search and read in a browser](web.md).
+- [Read documents in a browser](web.md).
 - [Interpret scope and validity](search.md#scope-versus-validity).
 
 ## Configure an installation
 
 - [Set up storage and sources](configuration.md#storage-and-sources).
+- [Serve several clients from one installation](workspaces.md) with workspaces.
 - [Build and run the server outside Compose](configuration.md#build-and-run).
 - [Separate operational, research and archive collections](search.md#search-scopes).
 - [Select embedding and ranking models](configuration.md#models) and [choose languages](configuration.md#language-selection).

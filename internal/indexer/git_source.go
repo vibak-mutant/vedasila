@@ -7,34 +7,50 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/vibak-mutant/vedasila/internal/sourcetree"
 )
 
-// The bare repository stores remote objects and private refs for published
-// file versions, so a section citation survives branch updates and restarts.
-func (r RepoConfig) IsGit() bool { return r.SourceType == "git" }
+// ErrStaleRevision refuses a citation whose file has since changed or gone.
+var ErrStaleRevision = errors.New("stale reference: the document changed since it was cited")
 
-func (r RepoConfig) IsGitLab() bool { return r.SourceType == "" || r.SourceType == "gitlab" }
+var (
+	errGitUnavailable = errors.New("Git source is not synchronized; retry after the next successful poll")
+	errGitAbsent      = fmt.Errorf("%w in the Git source", ErrDocumentNotFound)
+	errGitChanged     = errors.New("document differs from the requested revision")
+	errGitPathAbsent  = errors.New("the configured path is not in the branch")
+	errGitRemoteEmpty = fmt.Errorf("%w: the repository has no commits", errGitUnavailable)
+)
 
-// NormalizeExclusions canonicalizes source selection before cache lookup.
+// A read that finds the clone missing or behind the index waits this long for
+// a transfer.
+const gitReadRefreshTimeout = 30 * time.Second
+
+// Reads which find no clone do not try again for this long after a failure, so
+// that visits of a broken or empty source do not each reach its server. The
+// poll keeps its own interval.
+var gitFailureMemory = 15 * time.Second
+
+// IsGit reports the Git source, which is also the type of an entry without one.
+func (r RepoConfig) IsGit() bool { return r.sourceKey() == "git" }
+
+// NormalizeExclusions canonicalizes source selection before it is applied.
 func (r *RepoConfig) NormalizeExclusions() error {
 	dirs, err := sourcetree.NormalizeExclusions(r.Exclude)
 	if err == nil {
-		if r.IsGit() && !slices.Equal(dirs, r.Exclude) {
-			r.gitCacheExclusions = slices.Clone(r.Exclude)
-		}
 		r.Exclude = dirs
 	}
 	return err
@@ -60,7 +76,25 @@ func (r RepoConfig) ValidateGit() error {
 	if r.Path != "" && (path.Clean(r.Path) != r.Path || path.IsAbs(r.Path) || r.Path == ".." || strings.HasPrefix(r.Path, "../")) {
 		return errors.New("git source path must be repository-relative")
 	}
+	if !r.inClient(path.Clean(r.Path)) {
+		return errors.New("git source path must be inside client_root; both start at the repository root")
+	}
 	return nil
+}
+
+// selects applies the configured prefix, extensions and normalized exclusions
+// to a repository-relative path. Listing and reading must agree.
+func (r RepoConfig) selects(name string, exclusions []string) bool {
+	if !r.inClient(name) {
+		return false
+	}
+	if r.Path != "" && r.Path != "." && name != r.Path && !strings.HasPrefix(name, r.Path+"/") {
+		return false
+	}
+	if len(r.Extensions) > 0 && !slices.Contains(r.Extensions, strings.ToLower(path.Ext(name))) {
+		return false
+	}
+	return !sourcetree.IsExcluded(name, exclusions)
 }
 
 func (r RepoConfig) gitDirectory() string {
@@ -68,28 +102,31 @@ func (r RepoConfig) gitDirectory() string {
 	if root == "" {
 		root = "/var/cache/vedasila/git"
 	}
-	// Include the full selection in the cache identity. A new source or a
-	// narrower selection must not inherit refs from an older configuration.
-	exclude := r.Exclude
-	if r.gitCacheExclusions != nil {
-		// Keep previously pinned revisions only for the same selection.
-		if dirs, err := sourcetree.NormalizeExclusions(r.gitCacheExclusions); err == nil && slices.Equal(dirs, exclude) {
-			exclude = r.gitCacheExclusions
-		}
-	}
-	hash := sha256.Sum256([]byte(strings.Join([]string{r.Name, r.URL, r.Branch, r.Path,
-		strings.Join(r.Extensions, "\x00"), strings.Join(exclude, "\x00")}, "\xff")))
+	hash := sha256.Sum256([]byte(strings.Join([]string{r.Name, r.URL, r.Branch}, "\xff")))
 	return filepath.Join(root, hex.EncodeToString(hash[:]))
 }
 
 func gitCommand(ctx context.Context, directory string, input []byte, args ...string) ([]byte, error) {
+	var out bytes.Buffer
+	if err := gitStream(ctx, directory, input, &out, args...); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func gitStream(ctx context.Context, directory string, input []byte, stdout io.Writer, args ...string) error {
+	return gitRun(ctx, directory, nil, input, stdout, args...)
+}
+
+// gitRun is gitStream with additional environment variables.
+func gitRun(ctx context.Context, directory string, env []string, input []byte, stdout io.Writer, args ...string) error {
 	opts := []string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
 		"-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
 		"-c", "http.followRedirects=false", "-c", "gc.auto=0"}
 	if directory != "" {
 		opts = append(opts, "--git-dir", directory)
 	}
-	if args[0] == "clone" || args[0] == "fetch" {
+	if args[0] == "clone" || args[0] == "fetch" || args[0] == "gc" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
@@ -99,16 +136,192 @@ func gitCommand(ctx context.Context, directory string, input []byte, args ...str
 	configureGitCancellation(cmd)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1",
 		"GIT_ALLOW_PROTOCOL=https:ssh", "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes")
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdin = bytes.NewReader(input)
-	out, err := cmd.Output()
-	if err != nil {
+	cmd.Stdout = stdout
+	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 		// Remote diagnostics can include a credential or a private URL.
-		return nil, fmt.Errorf("git %s failed", args[0])
+		return fmt.Errorf("git %s failed", args[0])
 	}
-	return out, nil
+	return nil
+}
+
+// gitClone serializes access to one clone directory. The clone is bare, of
+// depth one and disposable: it holds the branch tip only and is created again
+// from the remote whenever it is lost or stops working.
+type gitClone struct {
+	update  chan struct{} // one clone, fetch or prune at a time
+	objects sync.RWMutex  // readers against removal of objects
+	pruned  string        // tip at the last prune, guarded by update
+	synced  time.Time     // last successful sync, guarded by update
+	failed  time.Time     // last read which could not create the clone, guarded by update
+	failure error         // what it found, guarded by update
+}
+
+var gitClones sync.Map // directory -> *gitClone
+
+func cloneAt(directory string) *gitClone {
+	c, _ := gitClones.LoadOrStore(directory, &gitClone{update: make(chan struct{}, 1)})
+	return c.(*gitClone)
+}
+
+// lock makes the caller the only one to change the clone: the channel excludes
+// this process, the file lock other processes sharing the directory.
+func (c *gitClone) lock(ctx context.Context, dir string) (unlock func(), err error) {
+	select {
+	case c.update <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	release := func() {}
+	if err = os.MkdirAll(filepath.Dir(dir), 0700); err == nil {
+		release, err = lockCloneFile(ctx, dir+".flock")
+	}
+	if err != nil {
+		<-c.update
+		return nil, err
+	}
+	return func() { release(); <-c.update }, nil
+}
+
+func (r RepoConfig) gitReadable(ctx context.Context, dir string) bool {
+	_, err := gitCommand(ctx, dir, nil, "cat-file", "-e", "refs/heads/"+r.Branch+"^{tree}")
+	return err == nil
+}
+
+// sync fetches the branch tip, or clones again if the local copy is missing,
+// unreadable or refuses the fetch. A killed fetch leaves lock files behind that
+// fail every later one. A failure keeps whatever can still be read. The caller
+// holds the clone lock.
+func (c *gitClone) sync(ctx context.Context, r RepoConfig, dir string) error {
+	// A killed clone leaves its temporary directory behind.
+	abandoned, err := filepath.Glob(filepath.Join(filepath.Dir(dir), ".clone-"+filepath.Base(dir)+"-*"))
+	if err != nil {
+		return err
+	}
+	for _, tmp := range abandoned {
+		if err := os.RemoveAll(tmp); err != nil {
+			slog.Warn("abandoned Git clone kept", "repo", r.Name, "error", err)
+		}
+	}
+	var fetchErr error
+	if r.gitReadable(ctx, dir) {
+		ref := "refs/heads/" + r.Branch
+		_, fetchErr = gitCommand(ctx, dir, nil, "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", r.URL, "+"+ref+":"+ref)
+		if fetchErr == nil {
+			c.synced = time.Now()
+			return nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.reclone(ctx, r, dir); err != nil {
+		if fetchErr != nil {
+			return fetchErr
+		}
+		return err
+	}
+	if fetchErr != nil {
+		slog.Warn("Git clone replaced after a failed fetch", "repo", r.Name, "error", fetchErr)
+	}
+	c.synced = time.Now()
+	return nil
+}
+
+// reclone builds a new clone beside the old one and swaps them. The caller
+// holds the clone lock.
+func (c *gitClone) reclone(ctx context.Context, r RepoConfig, dir string) error {
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".clone-"+filepath.Base(dir)+"-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	stage := filepath.Join(tmp, "repo")
+	if _, err = gitCommand(ctx, "", nil, "clone", "--bare", "--depth=1", "--no-tags", "--single-branch", "--branch", r.Branch, "--", r.URL, stage); err != nil {
+		return fmt.Errorf("%w (the server must support shallow clones over SSH or smart HTTP)", err)
+	}
+	c.objects.Lock()
+	defer c.objects.Unlock()
+	if err := os.RemoveAll(dir); err != nil {
+		return errors.New("cannot replace the local Git clone")
+	}
+	if err := os.Rename(stage, dir); err != nil {
+		return errors.New("cannot publish the local Git clone")
+	}
+	c.pruned = ""
+	return nil
+}
+
+// prune drops superseded commits and files so that the clone keeps no
+// history. It must not run while indexing still reads an earlier tip. A clone
+// that cannot be pruned, for example after a killed prune, is replaced. The
+// caller holds the clone lock.
+func (c *gitClone) prune(ctx context.Context, r RepoConfig, dir string) {
+	out, err := gitCommand(ctx, dir, nil, "rev-parse", "refs/heads/"+r.Branch)
+	tip := strings.TrimSpace(string(out))
+	if err != nil || tip == c.pruned {
+		return
+	}
+	c.objects.Lock()
+	_, err = gitCommand(ctx, dir, nil, "gc", "--quiet", "--prune=now")
+	c.objects.Unlock()
+	switch {
+	case err == nil:
+		c.pruned = tip
+	case ctx.Err() == nil:
+		slog.Warn("Git clone cleanup failed, cloning again", "repo", r.Name, "error", err)
+		if err := c.reclone(ctx, r, dir); err != nil {
+			slog.Warn("Git clone cleanup deferred", "repo", r.Name, "error", err)
+		}
+	}
+}
+
+// keepGitClone keeps this instance's clone within one interval of the remote,
+// whoever holds the indexing lock and however long a pass takes: each replica
+// serves reads from its own clone.
+func (idx *Indexer) keepGitClone(ctx context.Context, r RepoConfig) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			timer.Reset(idx.refreshGitClone(ctx, r))
+		}
+	}
+}
+
+// refreshGitClone syncs unless another operation did so within the interval,
+// and returns when the clone is next due.
+func (idx *Indexer) refreshGitClone(ctx context.Context, r RepoConfig) time.Duration {
+	interval := r.ParseInterval()
+	dir := r.gitDirectory()
+	clone := cloneAt(dir)
+	unlock, err := clone.lock(ctx, dir)
+	if err == nil {
+		defer unlock()
+		next := interval - time.Since(clone.synced)
+		if next <= 0 || !r.gitReadable(ctx, dir) {
+			next, err = interval, clone.sync(ctx, r, dir)
+		}
+		if err == nil {
+			// A pass of this process may still read files of an earlier tip.
+			// One starting now lists the tree only after this lock is free.
+			if _, reading := idx.reading.Load(r.Name); !reading {
+				clone.prune(ctx, r, dir)
+			}
+			return next
+		}
+	}
+	if ctx.Err() == nil {
+		slog.Warn("Git clone refresh failed", "repo", r.Name, "error", err)
+	}
+	return interval
 }
 
 func gitTree(ctx context.Context, r RepoConfig) ([]sourcetree.Entry, error) {
@@ -117,30 +330,16 @@ func gitTree(ctx context.Context, r RepoConfig) ([]sourcetree.Entry, error) {
 		return nil, err
 	}
 	dir := r.gitDirectory()
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
-			return nil, err
-		}
-		tmp, err := os.MkdirTemp(filepath.Dir(dir), ".clone-")
-		if err != nil {
-			return nil, err
-		}
-		defer os.RemoveAll(tmp)
-		stage := filepath.Join(tmp, "repo")
-		if _, err = gitCommand(ctx, "", nil, "clone", "--bare", "--no-tags", "--single-branch", "--branch", r.Branch, "--", r.URL, stage); err != nil {
-			return nil, err
-		}
-		if err = os.Rename(stage, dir); err != nil {
-			return nil, errors.New("cannot publish local Git cache")
-		}
-	} else if err != nil {
+	clone := cloneAt(dir)
+	unlock, err := clone.lock(ctx, dir)
+	if err != nil {
 		return nil, err
-	} else {
-		ref := "refs/heads/" + r.Branch
-		if _, err := gitCommand(ctx, dir, nil, "fetch", "--no-tags", "--no-recurse-submodules", "--", r.URL, "+"+ref+":"+ref); err != nil {
-			return nil, err
-		}
 	}
+	defer unlock()
+	if err := clone.sync(ctx, r, dir); err != nil {
+		return nil, err
+	}
+	clone.prune(ctx, r, dir)
 	args := []string{"ls-tree", "-r", "-z", "refs/heads/" + r.Branch, "--"}
 	if r.Path != "" && r.Path != "." {
 		args = append(args, r.Path)
@@ -149,6 +348,21 @@ func gitTree(ctx context.Context, r RepoConfig) ([]sourcetree.Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Git keeps no empty directory, so a configured path without a single
+	// entry is not there. Such a listing must not confirm any deletion.
+	if len(list) == 0 && r.Path != "" && r.Path != "." {
+		return nil, errGitPathAbsent
+	}
+	entries, err := gitEntries(list)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(entries, func(e sourcetree.Entry) bool { return !r.selects(e.Path, exclusions) }), nil
+}
+
+// gitEntries parses ls-tree output and keeps regular files only: symlinks and
+// submodules are never read.
+func gitEntries(list []byte) ([]sourcetree.Entry, error) {
 	var result []sourcetree.Entry
 	for _, raw := range bytes.Split(list, []byte{0}) {
 		if len(raw) == 0 {
@@ -160,12 +374,6 @@ func gitTree(ctx context.Context, r RepoConfig) ([]sourcetree.Entry, error) {
 			return nil, errors.New("invalid git tree record")
 		}
 		if !utf8.ValidString(name) || fields[0] != "100644" && fields[0] != "100755" {
-			continue // skip symlinks and submodules
-		}
-		if len(r.Extensions) > 0 && !slices.Contains(r.Extensions, strings.ToLower(path.Ext(name))) {
-			continue
-		}
-		if sourcetree.IsExcluded(name, exclusions) {
 			continue
 		}
 		result = append(result, sourcetree.Entry{Path: name, Name: path.Base(name), Type: "blob", ID: fields[2], Mode: fields[0]})
@@ -173,135 +381,143 @@ func gitTree(ctx context.Context, r RepoConfig) ([]sourcetree.Entry, error) {
 	return result, nil
 }
 
-var blobID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
-
-func fileRef(name, revision string) string {
-	return fmt.Sprintf("refs/vedasila/files/%x/%s", sha256.Sum256([]byte(name)), revision)
+// headBuffer keeps the first limit bytes of a stream.
+type headBuffer struct {
+	data      []byte
+	limit     int
+	truncated bool
 }
 
+func (b *headBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := b.limit - len(b.data); n > room {
+		p, b.truncated = p[:room], true
+	}
+	b.data = append(b.data, p...)
+	return n, nil
+}
+
+// gitBlob reads a complete file and refuses one over the size limit.
 func gitBlob(ctx context.Context, dir, object string) ([]byte, error) {
 	size, err := gitCommand(ctx, dir, nil, "cat-file", "-s", object)
 	if err != nil {
 		return nil, err
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64)
-	if err != nil || n < 0 || n > sourcetree.MaxFileSize {
+	if err != nil || n < 0 {
+		return nil, errors.New("invalid Git object size")
+	}
+	if n > sourcetree.MaxFileSize {
 		return nil, sourcetree.ErrFileTooLarge
 	}
 	return gitCommand(ctx, dir, nil, "cat-file", "blob", object)
 }
 
-// Stage path-scoped refs before changing the database. If the process exits
-// after a promotion, the next reader/poller can recover the matching blob
-// even after a force push or deletion. Only a published database generation
-// can turn a staged object into a historical citation.
-func stageGitFiles(ctx context.Context, r RepoConfig, entries []sourcetree.Entry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	var refs bytes.Buffer
-	for _, entry := range entries {
-		fmt.Fprintln(&refs, fileRef(entry.Path, entry.ID))
-	}
+// gitCurrent reads a file at the tip of this instance's clone. With a
+// revision, the content is returned only if the file still has that blob ID.
+func gitCurrent(ctx context.Context, r RepoConfig, name, revision string) (Document, error) {
 	dir := r.gitDirectory()
-	data, err := gitCommand(ctx, dir, refs.Bytes(), "cat-file", "--batch-check=%(objectname)")
+	clone := cloneAt(dir)
+	clone.objects.RLock()
+	defer clone.objects.RUnlock()
+	unavailable := func() (Document, error) {
+		if err := ctx.Err(); err != nil {
+			return Document{}, err
+		}
+		return Document{}, errGitUnavailable
+	}
+	list, err := gitCommand(ctx, dir, nil, "ls-tree", "-z", "refs/heads/"+r.Branch, "--", name)
+	if err != nil {
+		return unavailable()
+	}
+	entries, err := gitEntries(list)
+	if err != nil {
+		return Document{}, err
+	}
+	if len(entries) != 1 || entries[0].Path != name {
+		return Document{}, errGitAbsent
+	}
+	id := entries[0].ID
+	if revision != "" && revision != id {
+		return Document{}, errGitChanged
+	}
+	head := headBuffer{limit: sourcetree.MaxFileSize}
+	if err := gitStream(ctx, dir, nil, &head, "cat-file", "blob", id); err != nil {
+		return unavailable()
+	}
+	if head.truncated {
+		return Document{Content: head.data, Truncated: true}, nil
+	}
+	if !matchesGitBlob(head.data, id) {
+		return Document{}, errors.New("Git blob revision mismatch")
+	}
+	return Document{Content: head.data, Revision: id, Pinned: true}, nil
+}
+
+// readGitDocument serves the branch tip and creates a clone that is not there
+// yet, as on a replica that has just started. A revision that the index
+// publishes but this clone lacks means another instance indexed a newer commit,
+// so the clone is fetched once before the reference is judged.
+func (idx *Indexer) readGitDocument(ctx context.Context, r RepoConfig, name, revision string) (Document, error) {
+	exclusions, err := sourcetree.NormalizeExclusions(r.Exclude)
+	if err != nil || !r.selects(name, exclusions) {
+		return Document{}, errors.New("document outside the configured Git source")
+	}
+	doc, err := gitCurrent(ctx, r, name, revision)
+	if errors.Is(err, errGitUnavailable) && refreshGit(ctx, r, true) == nil {
+		doc, err = gitCurrent(ctx, r, name, revision)
+	}
+	if err == nil || revision == "" {
+		return doc, err
+	}
+	published, lookupErr := idx.gitFileRevision(ctx, r.Name, name)
+	if lookupErr != nil {
+		return Document{}, lookupErr
+	}
+	if published == revision {
+		if err := refreshGit(ctx, r, false); err != nil {
+			return Document{}, errGitUnavailable
+		}
+		doc, err = gitCurrent(ctx, r, name, revision)
+	}
+	if errors.Is(err, errGitAbsent) || errors.Is(err, errGitChanged) {
+		return Document{}, ErrStaleRevision
+	}
+	return doc, err
+}
+
+// refreshGit syncs the clone for a read; with missingOnly a readable clone is
+// left as it is, and a recent failure to create one is reported without another
+// attempt. A client that goes away stops waiting for other operations but does
+// not interrupt the transfer its read has started.
+func refreshGit(ctx context.Context, r RepoConfig, missingOnly bool) error {
+	wait, cancel := context.WithTimeout(ctx, gitReadRefreshTimeout)
+	defer cancel()
+	dir := r.gitDirectory()
+	clone := cloneAt(dir)
+	unlock, err := clone.lock(wait, dir)
 	if err != nil {
 		return err
 	}
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	if len(lines) != len(entries) {
-		return errors.New("incomplete Git ref check")
-	}
-	var batch bytes.Buffer
-	for i, line := range lines {
-		entry := entries[i]
-		if line != entry.ID {
-			fmt.Fprintf(&batch, "update %s %s\n", pendingRef(entry.Path), entry.ID)
+	defer unlock()
+	if missingOnly {
+		if r.gitReadable(wait, dir) {
+			return nil
+		}
+		if time.Since(clone.failed) < gitFailureMemory {
+			return clone.failure
 		}
 	}
-	if batch.Len() == 0 {
-		return nil
+	transfer, stop := context.WithTimeout(context.WithoutCancel(ctx), gitReadRefreshTimeout)
+	defer stop()
+	err = clone.sync(transfer, r, dir)
+	if err != nil && missingOnly {
+		if gitRemoteEmpty(context.WithoutCancel(ctx), r) {
+			err = errGitRemoteEmpty
+		}
+		clone.failed, clone.failure = time.Now(), err
 	}
-	_, err = gitCommand(ctx, dir, batch.Bytes(), "update-ref", "--stdin")
 	return err
-}
-
-func pendingRef(name string) string {
-	return fmt.Sprintf("refs/vedasila/pending/%x", sha256.Sum256([]byte(name)))
-}
-
-// Finish the cross-store publication before another indexing pass can
-// replace a previously published version. The ref transaction atomically
-// installs the historical refs and retires their pending entries.
-func finishGitFiles(ctx context.Context, r RepoConfig, published map[string]string) error {
-	dir := r.gitDirectory()
-	data, err := gitCommand(ctx, dir, nil, "for-each-ref", "--format=%(refname) %(objectname)", "refs/vedasila/pending/")
-	if err != nil || len(data) == 0 {
-		return err
-	}
-	pending := make(map[string]string)
-	var batch bytes.Buffer
-	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
-		ref, id, ok := strings.Cut(line, " ")
-		if !ok || !blobID.MatchString(id) {
-			return errors.New("invalid pending Git ref")
-		}
-		pending[ref] = id
-		fmt.Fprintf(&batch, "delete %s %s\n", ref, id)
-	}
-	for name, id := range published {
-		if id != "" && pending[pendingRef(name)] == id {
-			fmt.Fprintf(&batch, "update %s %s\n", fileRef(name, id), id)
-		}
-	}
-	_, err = gitCommand(ctx, dir, batch.Bytes(), "update-ref", "--stdin")
-	return err
-}
-
-// readGitDocument resolves an omitted revision from the published index.
-// Explicit citations only address file versions published under this path.
-func (idx *Indexer) readGitDocument(ctx context.Context, r RepoConfig, name, revision string) ([]byte, string, error) {
-	exclusions, err := sourcetree.NormalizeExclusions(r.Exclude)
-	if err != nil || sourcetree.IsExcluded(name, exclusions) {
-		return nil, "", errors.New("document outside the configured Git source")
-	}
-	var current string
-	if revision == "" {
-		current, err = idx.gitFileRevision(ctx, r.Name, name)
-		if err != nil {
-			return nil, "", err
-		}
-		revision = current
-	}
-	if !blobID.MatchString(revision) {
-		return nil, "", errors.New("no published Git revision for this document")
-	}
-	dir := r.gitDirectory()
-	ref := fileRef(name, revision)
-	b, err := gitBlob(ctx, dir, ref)
-	if err == nil {
-		return b, revision, nil
-	}
-	if current == "" {
-		current, err = idx.gitFileRevision(ctx, r.Name, name)
-		if err != nil {
-			return nil, "", err
-		}
-	}
-	if current == revision {
-		// The DB promotion committed before the historical ref transaction.
-		// Only return the staged bytes if they match the caller's revision.
-		b, err = gitBlob(ctx, dir, pendingRef(name))
-		if err == nil && matchesGitBlob(b, revision) {
-			return b, revision, nil
-		}
-	}
-	// Publication can race both lookups.
-	b, err = gitBlob(ctx, dir, ref)
-	if err == nil {
-		return b, revision, nil
-	}
-	return nil, "", errors.New("document revision unavailable in the Git cache")
 }
 
 func (idx *Indexer) gitFileRevision(ctx context.Context, repo, name string) (string, error) {

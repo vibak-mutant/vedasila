@@ -18,7 +18,7 @@ func (s *PgvectorStore) HeadingVersions(ctx context.Context, repo string, parser
 		AND NOT EXISTS (SELECT FROM chunks c WHERE c.repo = f.repo AND c.path = f.path)
 		AND NOT EXISTS (SELECT FROM indexed_empty_files e WHERE e.repo = f.repo AND e.path = f.path)`
 	var changed bool
-	if err := s.inTx(ctx, "retire orphan headings", func(tx pgx.Tx) error {
+	if err := s.inSourceTx(ctx, "retire orphan headings", repo, func(tx pgx.Tx) error {
 		headings, err := tx.Exec(ctx, "DELETE FROM document_headings f"+orphan, repo, treePaths)
 		if err != nil {
 			return fmt.Errorf("%w: retire orphan headings: %w", ErrHeadingPublication, err)
@@ -61,7 +61,7 @@ func (s *PgvectorStore) HeadingVersions(ctx context.Context, repo string, parser
 }
 
 // SyncHeadings publishes parser output and its completion marker together.
-// The caller holds the GitLab repo lock. Check the published generation
+// The caller holds the Git repo lock. Check the published generation
 // again in this transaction so a stale result or an interrupted generation
 // swap cannot be marked current. No chunk or embedding-cache writes.
 func (s *PgvectorStore) SyncHeadings(ctx context.Context, repo, path, blobSHA string, parserVersion int, headings []HeadingRow) error {
@@ -74,7 +74,7 @@ func (s *PgvectorStore) SyncEmptyHeadings(ctx context.Context, repo, path, blobS
 }
 
 func (s *PgvectorStore) syncHeadings(ctx context.Context, repo, path, blobSHA string, parserVersion int, headings []HeadingRow, requireEmpty bool) error {
-	return s.inTx(ctx, "sync headings", func(tx pgx.Tx) error {
+	return s.inSourceTx(ctx, "sync headings", repo, func(tx pgx.Tx) error {
 		var current bool
 		if err := tx.QueryRow(ctx, `
 			SELECT count(*) = 1 AND split_part(min(hash), '@', 1) = $3

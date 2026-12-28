@@ -32,7 +32,7 @@ configured with `path: docs`, a result might look like this:
 | --- | --- |
 | `filename`, text label `File`, or heading result `file` | Pass it as `filename` to `get_document`, `get_toc`, `read_section` or `patch_section`. Omit `root`. |
 | `path` | Pass it as `filename` with `root=true`. Use this form for repository links. |
-| `read_section` | Forward the entire object unchanged to read the cited revision. |
+| `read_section` | Forward the entire object unchanged. It is refused as stale if the file has changed. |
 
 For example, `get_document` with `{"repo":"manual","filename":"docs/x.md"}`
 reads `docs/docs/x.md`. Adding `root=true` would select a different file,
@@ -40,10 +40,34 @@ reads `docs/docs/x.md`. Adding `root=true` would select a different file,
 previously paired the text label or heading result `file` with `root=true`,
 switch it to `path`. Atlas names are relative to the model.
 
-### Edit a GitLab section
+### Edit a file
 
-When writes are enabled, use `get_toc` to obtain the exact heading path. For
-example, the following `patch_section` arguments update only the section body:
+Once [editing is enabled](sources.md#writing-to-a-git-source) for your credential,
+the file tools work on Git sources.
+`create_document` adds a new path. `update_document` replaces a whole file and
+`delete_document` removes it. Both require `expected_revision`: the `revision`
+shown by `get_document`, or `expected_revision` of a search result.
+
+```json
+{
+  "repo": "manual",
+  "path": "x.md",
+  "content": "# Guide\n\nCalibrate before the first use.\n",
+  "commit_message": "Clarify the calibration schedule",
+  "expected_revision": "<revision from get_document>"
+}
+```
+
+If the file has changed since, nothing is committed and the refusal names the
+current revision. Read the document again and reapply the change. For a Git
+source the result carries the new `revision` for a following edit. See
+[writing to a Git source](sources.md#writing-to-a-git-source).
+
+### Edit a section
+
+`patch_section` and `insert_section` work on Git sources. When writes
+are enabled, use `get_toc` to obtain the exact heading path. For example, the
+following `patch_section` arguments update only the section body:
 
 ```json
 {
@@ -59,9 +83,14 @@ example, the following `patch_section` arguments update only the section body:
 Choose `op` explicitly. The other operations are `append`, `prepend`,
 `replace` and `delete`. Only `delete` allows omitting `content`. A full
 `replace` must preserve subsections unless you explicitly allow their removal
-with `drop_children=true`. An invalid operation fails before any GitLab request.
-Edits read the current branch and use the file's latest commit ID to guard
-the write. A search revision pins a read only.
+with `drop_children=true`. An invalid operation fails before the source is
+contacted. `insert_section` takes `heading_path`, `position` (`before` or
+`after`) and `content` that starts with a heading.
+
+Section edits need no revision. They are applied to the current file of the
+branch and applied again if another commit arrives first, so changes to other
+sections are kept. Of two edits of one section the later one wins. Passing a
+search revision has no effect: it pins reads and guards whole-file writes.
 
 ## Choosing a tool
 
@@ -139,7 +168,7 @@ lookup returns HTTP 503. The HTTP endpoint's own rate limiter still applies.
 
 All four accept `query`, `k`, `repo` and `mode` (`accurate` or `fast`). `search_documents` excludes configured research and archive directories. Omit `repo` to search across the configured sources eligible for the selected scope. Empty intersections return zero hits. Category selection uses the same source permissions in hybrid search and full-text fallback.
 
-Add `corpus_roots` to each Git or GitLab API source in `REPOS_CONFIG` that should separate research and historical material.
+Add `corpus_roots` to each Git source in `REPOS_CONFIG` that should separate research and historical material.
 
 ```json
 [{"name":"manual","source_type":"git","url":"https://example.org/manual.git","branch":"main","path":"docs","corpus_roots":{"research":"docs/research","archive":"docs/archive"}}]

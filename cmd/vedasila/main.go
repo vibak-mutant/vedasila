@@ -34,11 +34,11 @@ import (
 	"github.com/vibak-mutant/vedasila/internal/auth"
 	"github.com/vibak-mutant/vedasila/internal/config"
 	"github.com/vibak-mutant/vedasila/internal/embedder"
-	glclient "github.com/vibak-mutant/vedasila/internal/gitlab"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
 	"github.com/vibak-mutant/vedasila/internal/logging"
 	"github.com/vibak-mutant/vedasila/internal/markdown"
 	"github.com/vibak-mutant/vedasila/internal/metrics"
+	"github.com/vibak-mutant/vedasila/internal/personalkey"
 	"github.com/vibak-mutant/vedasila/internal/reranker"
 	"github.com/vibak-mutant/vedasila/internal/sectionmeta"
 	"github.com/vibak-mutant/vedasila/internal/store"
@@ -79,7 +79,6 @@ func main() {
 		"model", cfg.OllamaModel,
 		"port", cfg.Port,
 		"database", cfg.DatabaseURL != "",
-		"gitlab_enabled", cfg.GitLabURL != "",
 		"repos", len(cfg.Repos),
 		"contextual_enrichment", cfg.ContextualEnrichment,
 	)
@@ -100,7 +99,7 @@ func main() {
 	// embedder or PostgreSQL. Readiness stays 503 until the index is usable;
 	// the remaining routes are registered on the same mux once wired.
 	var ready atomic.Bool
-	var readyPool atomic.Pointer[pgxpool.Pool]
+	var readyStore atomic.Pointer[store.PgvectorStore]
 	var readyIndex atomic.Pointer[indexer.Indexer]
 	publicReady := func() bool {
 		idx := readyIndex.Load()
@@ -111,7 +110,7 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	}), probeTimeout, "timeout"))
-	readiness := http.TimeoutHandler(readinessHandler(&ready, &readyPool, publicReady), probeTimeout, "timeout")
+	readiness := http.TimeoutHandler(readinessHandler(&ready, &readyStore, publicReady), probeTimeout, "timeout")
 	mux.Handle("GET /ready", readiness)
 	mux.Handle("GET /readyz", readiness) // probe path used by the manifests
 	mux.Handle("GET /metrics", promhttp.Handler())
@@ -170,7 +169,7 @@ func main() {
 	}
 	if !canServeFTS {
 		if err := waitForEmbedder(sigCtx, emb, "index"); err != nil {
-			shutdownHTTP(httpServer)
+			shutdownHTTP(shutdownTimeout, httpServer)
 			return
 		}
 	} else {
@@ -220,11 +219,24 @@ func main() {
 
 	// Initialize store.
 	var st store.VectorStore
+	var keys *personalkey.Service // nil unless switched on, which requires PostgreSQL
 	if pgPool != nil {
 		pool := pgPool
 		if err := store.RunMigrations(sigCtx, pool, cfg.EmbeddingDim); err != nil {
 			slog.Error("failed to run migrations", "reason", lookupFailure(err))
 			os.Exit(1)
+		}
+		if cfg.PersonalKeys {
+			if err := store.MigratePersonalKeys(sigCtx, pool); err != nil {
+				slog.Error("failed to migrate personal keys", "reason", lookupFailure(err))
+				os.Exit(1)
+			}
+			var err error
+			keys, err = newPersonalKeyService(cfg, store.NewPersonalKeys(pool))
+			if err != nil {
+				slog.Error("failed to init personal keys", "error", err)
+				os.Exit(1)
+			}
 		}
 		// A changed embedding model or dimension invalidates every stored
 		// vector: the store wipes chunks, headings and the embedding cache, and
@@ -238,12 +250,12 @@ func main() {
 			slog.Warn("embedding model or dimension changed: index wiped, full reindex on startup",
 				"model", cfg.OllamaModel, "dim", cfg.EmbeddingDim)
 		}
-		readyPool.Store(pool)
 		pgStore := store.NewPgvectorStore(pool)
 		// During a rolling update the old pod must not refill the wiped index
 		// with vectors of the previous model; pinning makes it refuse to.
 		pgStore.PinEmbeddingModel(cfg.OllamaModel, cfg.EmbeddingDim)
 		st = pgStore
+		readyStore.Store(pgStore)
 		slog.Info("using pgvector store")
 	} else {
 		st = store.NewMemoryStore()
@@ -309,59 +321,32 @@ func main() {
 			break
 		}
 	}
-	if !hasDefaultRepo && len(cfg.Repos) > 0 {
+	if !hasDefaultRepo && len(cfg.Repos) > 0 && !hasWorkspaces(cfg.Repos) {
 		slog.Warn("default repo 'knowledge-base' not found in REPOS_CONFIG — get_document tool requires explicit repo parameter")
 	}
 
-	// Initialize GitLab client.
-	gl := glclient.New(cfg.GitLabURL, cfg.GitLabToken)
-
 	// Initialize indexer.
-	idx := indexer.New(emb, st, gl, cfg.Repos)
+	idx := indexer.New(emb, st, cfg.Repos)
 	idx.ConfigurePublicSearch(cfg.PublicSearchRepos)
+	logWorkspaces(cfg, idx)
 	idx.ContextualEnrichment = cfg.ContextualEnrichment
+	idx.CommitAuthor = indexer.Signature{Name: cfg.CommitAuthorName, Email: cfg.CommitAuthorEmail}
 	readyIndex.Store(idx)
 
 	// Reindexes triggered by writes, webhooks, index_documents and clear_index
 	// run on bgCtx and are joined on shutdown.
 	rx := &reindexer{ctx: bgCtx, idx: idx, ready: &ready}
 
-	mcpServer := newMCPServer(cfg, searcher, gl, idx, rx)
-
-	// Streamable HTTP transport (MCP spec 2025-03-26+). SSE is dropped as of
-	// OAuth migration: SSE is deprecated in Claude Code and OAuth token refresh
-	// does not work reliably over long-lived SSE streams.
-	//
-	// WithHeartbeatInterval keeps the parallel GET long-poll alive: Claude Code
-	// SDK opens a persistent GET /mcp channel for server-initiated messages,
-	// and without periodic keepalives the connection can stall inside proxies
-	// (nginx proxy_read_timeout, HTTP/2 idle) — the client then appears to
-	// "hang" on tool-call responses even though the POST handler returned.
-	streamableServer := server.NewStreamableHTTPServer(mcpServer,
-		server.WithHeartbeatInterval(10*time.Second),
-	)
-
-	// Build OAuth authenticator. When OAUTH_ENABLED=false, falls back to
-	// legacy x-api-key middleware. config.Load refuses to start with neither
-	// unless MCP_AUTH_DISABLED=true was set explicitly.
-	authenticator, err := auth.New(sigCtx, auth.Config{
-		Enabled:           cfg.OAuthEnabled,
-		Issuer:            cfg.OAuthIssuer,
-		JWKSURL:           cfg.OAuthJWKSURL,
-		Audience:          cfg.OAuthAudience,
-		RequiredScopes:    cfg.OAuthRequiredScopes,
-		LegacyAPIKey:      cfg.APIKey,
-		ResourceURL:       cfg.OAuthResourceURL,
-		AuthorizationSrvs: cfg.OAuthAuthServerURLs,
-	})
+	authenticator, err := mountMCP(sigCtx, streamsCtx, mux, cfg, keys, searcher, idx, rx)
 	if err != nil {
 		slog.Error("failed to init auth", "reason", lookupFailure(err))
 		os.Exit(1)
 	}
-
-	registerMCPRoutes(mux, authenticator, endStreamsOnShutdown(streamsCtx, streamableServer))
-	if os.Getenv("VEDASILA_WEB") == "true" {
-		registerWeb(mux)
+	if cfg.Web {
+		if err := registerWeb(mux, cfg, authenticator, idx, webSearch{searcher: searcher, idx: idx}, keys); err != nil {
+			slog.Error("failed to init web interface", "error", err)
+			os.Exit(1)
+		}
 	}
 
 	registerPublicSearch(mux, cfg, searcher, idx.PublicSearchVersions)
@@ -470,6 +455,8 @@ func main() {
 	// needs access to a key which also permits writes.
 	if smokeName != "" {
 		headingWorkerWg.Go(func() {
+			// Follows readiness: the checks go on while a later failed poll
+			// withdraws a public source, and report what they see of it.
 			scheduleSmoke(bgCtx, smokeName, cfg.APIKey, scheduledProfile, cfg.Port, func() bool {
 				return ready.Load() && publicReady()
 			})
@@ -497,7 +484,7 @@ func main() {
 	// patch_section between read and commit must finish), then stop
 	// background work, then close the pool it uses.
 	endStreams()
-	shutdownHTTP(httpServer, internalServer)
+	shutdownHTTP(drainTimeout(cfg), httpServer, internalServer)
 	rx.close()
 	cancelBg()
 	waitPolling()
@@ -512,18 +499,48 @@ func main() {
 	}
 }
 
-func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Client, idx *indexer.Indexer, rx *reindexer) *server.MCPServer {
-	st := searcher.st
+// drainTimeout is how long a stop waits for requests in flight. It is longer
+// when anybody may write: through MCP_ENABLE_WRITES or with a personal key.
+func drainTimeout(cfg config.Config) time.Duration {
+	if cfg.EnableWrites || len(cfg.PersonalKeyEditors) > 0 {
+		return writeShutdownTimeout
+	}
+	return shutdownTimeout
+}
+
+func newMCPServer(cfg config.Config, searcher *fusionSearcher, idx *indexer.Indexer, rx *reindexer) *server.MCPServer {
 	instructions := readInstructions
-	if cfg.EnableGitLabWrites {
+	if cfg.EnableWrites {
 		instructions += writeInstructions
 	}
+	return newMCPServerWithInstructions(cfg, instructions, searcher, idx, rx)
+}
+
+func newMCPServerWithInstructions(cfg config.Config, instructions string, searcher *fusionSearcher, idx *indexer.Indexer, rx *reindexer) *server.MCPServer {
+	st := searcher.st
 	mcpServer := server.NewMCPServer(
 		"vedasila",
 		"1.0.0",
 		server.WithToolCapabilities(false),
-		server.WithInstructions(instructions),
+		server.WithInstructions(instructionsFor(instructions, orderedRepos(idx))),
+		server.WithToolFilter(personalKeyTools),
+		server.WithToolHandlerMiddleware(personalKeyGuard),
 	)
+	workspaces := hasWorkspaces(orderedRepos(idx))
+	addTool := func(tool mcp.Tool, handler server.ToolHandlerFunc) {
+		if workspaces {
+			tool = workspaceTool(tool)
+		}
+		mcpServer.AddTool(tool, handler)
+	}
+	if workspaces {
+		addTool(
+			mcp.NewTool(listWorkspacesTool,
+				mcp.WithDescription("List the workspaces, one for each client, with their sources. Use a workspace ID or a repo from it to choose the context of other tools."),
+			),
+			listWorkspacesHandler(idx),
+		)
+	}
 
 	for _, tool := range []struct {
 		name, description string
@@ -534,7 +551,7 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 		{"search_archive", "Search configured archive for historical documentation, retired services and superseded procedures. Verify current guidance before acting.", store.ScopeArchive},
 		{"search_all", "Search all accessible categories together when explicitly looking across operations, research and history.", store.ScopeAll},
 	} {
-		mcpServer.AddTool(
+		addTool(
 			mcp.NewTool(tool.name,
 				mcp.WithDescription(tool.description+" Use repo and filename (File in text) for document reads. Structured results include category and revision-pinned read_section arguments when available. Read heading-only matches before citing them."),
 				mcp.WithString("query", mcp.Required(), mcp.Description("Natural language search query")),
@@ -547,7 +564,7 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 	}
 
 	if cfg.EnableMaintenance {
-		mcpServer.AddTool(
+		addTool(
 			mcp.NewTool("index_documents",
 				mcp.WithDescription("Trigger indexing for a repository. Runs in the background and returns immediately; a full reindex keeps serving the old data until the new one is in place."),
 				mcp.WithString("repo", mcp.Description("Repository name to index. If empty, indexes all repositories.")),
@@ -556,7 +573,7 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 			indexHandler(idx, rx),
 		)
 
-		mcpServer.AddTool(
+		addTool(
 			mcp.NewTool("clear_index",
 				mcp.WithDescription("Clear the whole search index (all repositories) and rebuild it from scratch in the background. Search returns nothing until the rebuild finishes. Not needed for normal operation — writes reindex automatically."),
 			),
@@ -564,7 +581,7 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 		)
 	}
 
-	mcpServer.AddTool(
+	addTool(
 		mcp.NewTool("get_document",
 			mcp.WithDescription("Get full content of a document by filename. Reads from the configured source."),
 			mcp.WithString("filename", mcp.Required(), mcp.Description("Relative path to the document, e.g. 'services/catalog.md'")),
@@ -574,7 +591,7 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 		getDocumentHandler(idx),
 	)
 
-	mcpServer.AddTool(
+	addTool(
 		mcp.NewTool("list_documents",
 			mcp.WithDescription("List all indexed documents."),
 			mcp.WithString("repo", mcp.Description("Filter by repository name")),
@@ -583,7 +600,7 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 		listDocumentsHandler(st, idx),
 	)
 
-	mcpServer.AddTool(
+	addTool(
 		mcp.NewTool("regex_scan",
 			mcp.WithDescription("Scan indexed content for a text pattern. Searches operational material by default. Use scope for research, archive, or a deliberate cross-category search. Pass repo and filename (File in text) to get_document or get_toc."),
 			mcp.WithString("pattern", mcp.Required(), mcp.Description("PostgreSQL regular expression, for example 'release-[0-9]+' or '192\\.0\\.2\\.\\d+'")),
@@ -594,48 +611,48 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 		regexScanHandler(st, idx),
 	)
 
-	if cfg.EnableGitLabWrites {
-		mcpServer.AddTool(
+	if cfg.EnableWrites {
+		addTool(
 			mcp.NewTool("create_document",
-				mcp.WithDescription("Create a new file in a GitLab repository and commit to the configured branch."),
+				mcp.WithDescription("Create a new file in a Git repository and commit to the configured branch. Refused if the path already exists."),
 				mcp.WithString("path", mcp.Required(), mcp.Description("Relative file path, e.g. 'docs/services/my-svc.md'")),
 				mcp.WithString("content", mcp.Required(), mcp.Description("Full file content")),
 				mcp.WithString("commit_message", mcp.Required(), mcp.Description("Git commit message")),
 				mcp.WithString("repo", mcp.Description("Repository name (default: 'knowledge-base')")),
 				mcp.WithBoolean("root", mcp.Description("If true, path is relative to repo root (skip repo.path prefix). Use for files outside indexed directory, e.g. mkdocs.yml"), mcp.DefaultBool(false)),
 			),
-			createDocumentHandler(gl, idx, rx),
+			createDocumentHandler(idx, rx),
 		)
 
-		mcpServer.AddTool(
+		addTool(
 			mcp.NewTool("update_document",
-				mcp.WithDescription("Update an existing file in a GitLab repository and commit to the configured branch. Pass expected_last_commit_id from get_document to make the update fail instead of overwriting someone else's change made after you read the file."),
+				mcp.WithDescription("Replace an existing file in a Git repository and commit to the configured branch. Refused, with the current revision, if the file changed since the revision you pass."),
 				mcp.WithString("path", mcp.Required(), mcp.Description("Relative file path, e.g. 'docs/services/my-svc.md'")),
 				mcp.WithString("content", mcp.Required(), mcp.Description("Full new file content (replaces entire file)")),
 				mcp.WithString("commit_message", mcp.Required(), mcp.Description("Git commit message")),
 				mcp.WithString("repo", mcp.Description("Repository name (default: 'knowledge-base')")),
 				mcp.WithBoolean("root", mcp.Description("If true, path is relative to repo root (skip repo.path prefix). Use for files outside indexed directory, e.g. mkdocs.yml"), mcp.DefaultBool(false)),
-				mcp.WithString("expected_last_commit_id", mcp.Description("last_commit_id shown by get_document. If the file changed since, the update is refused (recommended)")),
+				mcp.WithString("expected_revision", mcp.Required(), mcp.Description(revisionArgument)),
 			),
-			updateDocumentHandler(gl, idx, rx),
+			updateDocumentHandler(idx, rx),
 		)
 
-		mcpServer.AddTool(
+		addTool(
 			mcp.NewTool("delete_document",
-				mcp.WithDescription("Delete a file from a GitLab repository and commit to the configured branch."),
+				mcp.WithDescription("Delete a file from a Git repository and commit to the configured branch. Refused, with the current revision, if the file changed since the revision you pass."),
 				mcp.WithString("path", mcp.Required(), mcp.Description("Relative file path to delete")),
 				mcp.WithString("commit_message", mcp.Required(), mcp.Description("Git commit message")),
 				mcp.WithString("repo", mcp.Description("Repository name (default: 'knowledge-base')")),
 				mcp.WithBoolean("root", mcp.Description("If true, path is relative to repo root (skip repo.path prefix)"), mcp.DefaultBool(false)),
-				mcp.WithString("expected_last_commit_id", mcp.Description("last_commit_id shown by get_document. If the file changed since, the delete is refused")),
+				mcp.WithString("expected_revision", mcp.Required(), mcp.Description(revisionArgument)),
 			),
-			deleteDocumentHandler(gl, idx, rx),
+			deleteDocumentHandler(idx, rx),
 		)
 	}
 
 	// --- Section-level tools ---
 
-	mcpServer.AddTool(
+	addTool(
 		mcp.NewTool("get_toc",
 			mcp.WithDescription("Get document structure as a table of contents (heading tree). Returns heading paths that can be used with read_section, patch_section, and insert_section."),
 			mcp.WithString("filename", mcp.Required(), mcp.Description("Relative path to the document")),
@@ -646,7 +663,7 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 		getTOCHandler(st, idx),
 	)
 
-	mcpServer.AddTool(
+	addTool(
 		mcp.NewTool("read_section",
 			mcp.WithDescription("Read content of a single section by heading path (from get_toc). Avoids loading the entire document."),
 			mcp.WithString("filename", mcp.Required(), mcp.Description("Relative path to the document")),
@@ -660,12 +677,12 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 		readSectionHandler(st, idx),
 	)
 
-	if cfg.EnableGitLabWrites {
-		mcpServer.AddTool(patchSectionTool, patchSectionHandler(gl, idx, rx))
+	if cfg.EnableWrites {
+		addTool(patchSectionTool, patchSectionHandler(idx, rx))
 
-		mcpServer.AddTool(
+		addTool(
 			mcp.NewTool("insert_section",
-				mcp.WithDescription("Insert a new section before or after an existing section. Content must start with a heading (e.g. '## New Section'). Commits to the configured branch."),
+				mcp.WithDescription("Insert a new section before or after an existing section of a Git document and commit to the configured branch. Content must start with a heading (e.g. '## New Section'). "+sectionEditNote),
 				mcp.WithString("filename", mcp.Required(), mcp.Description("Relative path to the document")),
 				mcp.WithString("heading_path", mcp.Required(), mcp.Description("Heading path of the reference section")),
 				mcp.WithString("position", mcp.Required(), mcp.Description("Where to insert: 'before' or 'after'")),
@@ -674,11 +691,11 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 				mcp.WithString("repo", mcp.Description("Repository name (default: 'knowledge-base')")),
 				mcp.WithBoolean("root", mcp.Description("If true, path is relative to repo root"), mcp.DefaultBool(false)),
 			),
-			insertSectionHandler(gl, idx, rx),
+			insertSectionHandler(idx, rx),
 		)
 	}
 
-	mcpServer.AddTool(
+	addTool(
 		mcp.NewTool("browse_documents",
 			mcp.WithDescription("Browse the knowledge base structure: file tree with optional heading extraction. Use heading_depth=0 for file list only, heading_depth=2 to see h1+h2 inside each file."),
 			mcp.WithString("repo", mcp.Description("Repository name (optional, default: all repos)")),
@@ -688,7 +705,7 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 		browseDocumentsHandler(st, idx),
 	)
 
-	mcpServer.AddTool(
+	addTool(
 		mcp.NewTool("search_headings",
 			mcp.WithDescription("Search indexed headings for operational material by default. Set scope to search research, archive, or all categories. Use repo, filename (also returned as file) and heading_path to read a section."),
 			mcp.WithString("query", mcp.Required(), mcp.Description("Heading search query")),
@@ -700,6 +717,52 @@ func newMCPServer(cfg config.Config, searcher *fusionSearcher, gl *glclient.Clie
 	)
 
 	return mcpServer
+}
+
+// mountMCP builds the MCP servers and the authentication which cfg describes and
+// registers their routes. A nil keys leaves personal keys off. ctx bounds the
+// setup of the authentication; the end of streams closes open GET streams.
+func mountMCP(ctx, streams context.Context, mux *http.ServeMux, cfg config.Config, keys *personalkey.Service, searcher *fusionSearcher, idx *indexer.Indexer, rx *reindexer) (*auth.Authenticator, error) {
+	mcpServer := newMCPServer(cfg, searcher, idx, rx)
+
+	// Streamable HTTP transport (MCP spec 2025-03-26+). SSE is dropped as of
+	// OAuth migration: SSE is deprecated in Claude Code and OAuth token refresh
+	// does not work reliably over long-lived SSE streams.
+	//
+	// WithHeartbeatInterval keeps the parallel GET long-poll alive: Claude Code
+	// SDK opens a persistent GET /mcp channel for server-initiated messages,
+	// and without periodic keepalives the connection can stall inside proxies
+	// (nginx proxy_read_timeout, HTTP/2 idle) — the client then appears to
+	// "hang" on tool-call responses even though the POST handler returned.
+	streamableServer := server.NewStreamableHTTPServer(mcpServer,
+		server.WithHeartbeatInterval(10*time.Second),
+	)
+
+	// Build OAuth authenticator. When OAUTH_ENABLED=false, falls back to
+	// legacy x-api-key middleware. config.Load refuses to start with neither
+	// unless MCP_AUTH_DISABLED=true was set explicitly.
+	authConfig := auth.Config{
+		Enabled:           cfg.OAuthEnabled,
+		Issuer:            cfg.OAuthIssuer,
+		JWKSURL:           cfg.OAuthJWKSURL,
+		Audience:          cfg.OAuthAudience,
+		RequiredScopes:    cfg.OAuthRequiredScopes,
+		LegacyAPIKey:      cfg.APIKey,
+		ResourceURL:       cfg.OAuthResourceURL,
+		AuthorizationSrvs: cfg.OAuthAuthServerURLs,
+	}
+	stream := endStreamsOnShutdown(streams, streamableServer)
+	if keys != nil {
+		authConfig.PersonalKeys = keys
+		stream = personalKeyRequests(personalKeyMCPServer(cfg, searcher, idx, rx), stream)
+	}
+	authenticator, err := auth.New(ctx, authConfig)
+	if err != nil {
+		return nil, err
+	}
+
+	registerMCPRoutes(mux, authenticator, stream)
+	return authenticator, nil
 }
 
 func registerMCPRoutes(mux *http.ServeMux, authenticator *auth.Authenticator, stream http.Handler) {
@@ -728,11 +791,12 @@ const (
 	webhookReindexTimeout = 15 * time.Minute
 	manualReindexTimeout  = 30 * time.Minute
 	lockRetryEvery        = 2 * time.Second
-	// shutdownTimeout stays under terminationGracePeriodSeconds (30s).
-	shutdownTimeout = 20 * time.Second
-	// commitTimeout bounds a commit plus the check of its outcome; it runs
-	// detached from the request so a client disconnect cannot cut it.
-	commitTimeout = time.Minute
+	// Requests in flight get this long when the server stops. With editing
+	// enabled, be it for personal keys only, it must outlast a started Git
+	// write, which ends within a minute.
+	// Whatever stops the process has to wait longer than that.
+	shutdownTimeout      = 20 * time.Second
+	writeShutdownTimeout = 75 * time.Second
 	// maxMCPBodyBytes caps one MCP request; files are read up to 2 MiB, so a
 	// full update_document with JSON escaping fits comfortably.
 	maxMCPBodyBytes = 8 << 20
@@ -775,10 +839,10 @@ func endStreamsOnShutdown(streams context.Context, next http.Handler) http.Handl
 	})
 }
 
-// shutdownHTTP drains the servers within shutdownTimeout and closes whatever
-// is still open at the deadline.
-func shutdownHTTP(servers ...*http.Server) {
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+// shutdownHTTP drains the servers within timeout and closes whatever is still
+// open at the deadline.
+func shutdownHTTP(timeout time.Duration, servers ...*http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, srv := range servers {
@@ -792,9 +856,9 @@ func shutdownHTTP(servers ...*http.Server) {
 	wg.Wait()
 }
 
-// readinessHandler checks the usable index, required public sources and the
-// database on every probe.
-func readinessHandler(ready *atomic.Bool, pool *atomic.Pointer[pgxpool.Pool], publicReady func() bool) http.Handler {
+// readinessHandler checks the usable index, the first confirmation of the public
+// sources and the database on every probe.
+func readinessHandler(ready *atomic.Bool, index *atomic.Pointer[store.PgvectorStore], publicReady func() bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if !ready.Load() {
@@ -807,11 +871,11 @@ func readinessHandler(ready *atomic.Bool, pool *atomic.Pointer[pgxpool.Pool], pu
 			_, _ = w.Write([]byte(`{"status":"not ready","error":"public sources pending verification"}`))
 			return
 		}
-		if p := pool.Load(); p != nil {
+		if st := index.Load(); st != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
-			var searchable bool
-			if err := p.QueryRow(ctx, "SELECT EXISTS (SELECT FROM chunks)").Scan(&searchable); err != nil {
+			searchable, err := st.HasSearchableRows(ctx)
+			if err != nil {
 				slog.Warn("readiness: database unavailable", "reason", lookupFailure(err))
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"status":"not ready","error":"database unavailable"}`))
@@ -929,11 +993,11 @@ func searchHandler(searcher *fusionSearcher, idx *indexer.Indexer, scope store.S
 			k = 20
 		}
 
-		repo, err := searchRepoArgument(req)
+		selection, err := requestSources(idx, req)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		filter := corpusFilter(idx, repo, scope)
+		filter := selection.filter(scope)
 
 		mode := modeAccurate
 		if m, err := req.RequireString("mode"); err == nil && m != "" {
@@ -984,6 +1048,7 @@ func searchHandler(searcher *fusionSearcher, idx *indexer.Indexer, scope store.S
 			"elapsed_ms", stats.Elapsed.Milliseconds())
 
 		res := formatSearchResults(ctx, idx, filter, results, len(results) > 0 && mode == modeAccurate && !stats.RerankOK && stats.FTSReason == "")
+		selection.describe(res.StructuredContent.(map[string]any))
 		if stats.FTSReason != "" {
 			note := "Embedding unavailable. Showing full-text-only results."
 			res.Content[0] = mcp.NewTextContent(note + "\n\n" + res.Content[0].(mcp.TextContent).Text)
@@ -992,7 +1057,7 @@ func searchHandler(searcher *fusionSearcher, idx *indexer.Indexer, scope store.S
 			meta["retrieval_mode"] = "fts_only"
 			meta["reason"] = stats.FTSReason
 		}
-		addSourceStatus(ctx, res, searcher.st, idx, filter, repo, results)
+		addSourceStatus(ctx, res, searcher.st, idx, filter, selection.repo, results)
 		return res, nil
 	}
 }
@@ -1018,28 +1083,12 @@ func formatSearchResults(ctx context.Context, idx *indexer.Indexer, filter store
 	if degraded {
 		b.WriteString(searchRerankUnavailable + "\n\n")
 	}
-	citations := make([]searchCitation, 0, len(results))
-	for _, r := range results {
-		entry, ok := describeSearchEntry(idx, filter, r.Repo, r.Path)
-		if !ok {
-			continue
-		}
-		ref := sectionReference{Repo: r.Repo, Filename: r.Path, Root: true, Revision: r.Revision}
+	cited := citeResults(ctx, idx, filter, results, true)
+	citations := make([]searchCitation, 0, len(cited))
+	for _, c := range cited {
+		r, entry, ref := c.result, c.entry, c.ref
 		if r.Source == "heading" {
 			fmt.Fprintf(&b, "Result %d is a heading-only match; read the section before citing it.\n", len(citations)+1)
-			ref.Heading = r.Text
-			// Older heading rows and Atlas can lack a per-file heading version.
-			// Pin only a heading we can resolve in the same source read.
-			if ref.Revision == "" {
-				doc, err := idx.ReadDocument(ctx, r.Repo, r.Path, "")
-				if err == nil && !doc.Truncated {
-					if _, err = markdown.FindSection(string(doc.Content), r.Text, true); err == nil {
-						ref.Revision = doc.Revision
-					}
-				}
-			}
-		} else {
-			ref.Excerpt = r.Text
 		}
 		cite := searchCitation{searchEntry: entry, Source: r.Source, Revision: ref.Revision}
 		facts := r.SectionMeta
@@ -1066,6 +1115,46 @@ func formatSearchResults(ctx context.Context, idx *indexer.Indexer, filter store
 	return result
 }
 
+// citedResult is a search result with what it takes to read it again.
+type citedResult struct {
+	result fusionResult
+	entry  searchEntry
+	ref    sectionReference
+}
+
+// citeResults keeps the results which the filter admits and pins each to the
+// revision of the text it came from, where that can be told. A heading without a
+// stored revision is pinned to the current file. With resolve this is done only
+// if the file holds the heading, which parses it without any bounds; a caller
+// without resolve has to check the heading itself.
+func citeResults(ctx context.Context, idx *indexer.Indexer, filter store.SearchFilter, results []fusionResult, resolve bool) []citedResult {
+	cited := make([]citedResult, 0, len(results))
+	for _, r := range results {
+		entry, ok := describeSearchEntry(idx, filter, r.Repo, r.Path)
+		if !ok {
+			continue
+		}
+		ref := sectionReference{Repo: r.Repo, Filename: r.Path, Root: true, Revision: r.Revision}
+		if r.Source == "heading" {
+			ref.Heading = r.Text
+			// Older heading rows and Atlas can lack a per-file heading version.
+			if ref.Revision == "" {
+				doc, err := idx.ReadDocument(ctx, r.Repo, r.Path, "")
+				if err == nil && !doc.Truncated && resolve {
+					_, err = markdown.FindSection(string(doc.Content), r.Text, true)
+				}
+				if err == nil && !doc.Truncated {
+					ref.Revision = doc.Revision
+				}
+			}
+		} else {
+			ref.Excerpt = r.Text
+		}
+		cited = append(cited, citedResult{result: r, entry: entry, ref: ref})
+	}
+	return cited
+}
+
 func indexHandler(idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		actor := auth.ActorFromContext(ctx)
@@ -1078,7 +1167,13 @@ func indexHandler(idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
 		slog.Info("index_documents invoked", "actor", actor, "repo", repoName, "force_reindex", force)
 
 		repos := idx.Repos()
-		if repoName != "" {
+		if _, named := req.GetArguments()["workspace"]; named || hasWorkspaces(repos) {
+			selection, err := requestSources(idx, req)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			repos = selection.sources
+		} else if repoName != "" {
 			repo, ok := idx.FindRepo(repoName)
 			if !ok {
 				return mcp.NewToolResultError(fmt.Sprintf("unknown repo: %s", repoName)), nil
@@ -1124,7 +1219,10 @@ func getDocumentHandler(idx *indexer.Indexer) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError("filename parameter is required"), nil
 		}
-		name, _ := req.RequireString("repo")
+		name, err := documentRepo(idx, req, false)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		root, _ := req.RequireBool("root")
 		repo, full, _, err := resolveDocPath(idx, name, filename, root)
 		if err != nil {
@@ -1138,17 +1236,16 @@ func getDocumentHandler(idx *indexer.Indexer) server.ToolHandlerFunc {
 		switch {
 		case doc.Truncated:
 			header += fmt.Sprintf(" | TRUNCATED to the first %d bytes — the file is larger; do not write this copy back", len(doc.Content))
-		case doc.LastCommitID != "":
-			header += fmt.Sprintf(" | last_commit_id: `%s`", doc.LastCommitID)
 		case doc.Pinned:
 			header += fmt.Sprintf(" | revision: `%s`", doc.Revision)
 		}
-		return mcp.NewToolResultText(header + "\n---\n" + string(doc.Content)), nil
+		return withSource(idx, repo, full, mcp.NewToolResultText(header+"\n---\n"+string(doc.Content))), nil
 	}
 }
+
 func listDocumentsHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		repoName, err := searchRepoArgument(req)
+		selection, err := requestSources(idx, req)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -1156,33 +1253,37 @@ func listDocumentsHandler(st store.VectorStore, idx *indexer.Indexer) server.Too
 
 		// An empty store filter also includes repositories retired from the configuration.
 		var paths []string
-		filter := corpusFilter(idx, repoName, store.ScopeAll)
-		for _, repo := range filter.Repos {
-			files, err := st.ListPaths(ctx, repo)
+		var labelled strings.Builder
+		filter := selection.filter(store.ScopeAll)
+		for _, source := range selection.sources {
+			files, err := st.ListPaths(ctx, source.Name)
 			if err != nil {
 				return mcp.NewToolResultError("failed to list documents"), nil
 			}
+			first := len(paths)
 			for _, file := range files {
-				if filter.Matches(repo, file) {
+				if filter.Matches(source.Name, file) && strings.HasPrefix(file, prefix) {
 					paths = append(paths, file)
 				}
 			}
+			if own := paths[first:]; len(own) > 0 {
+				slices.Sort(own)
+				fmt.Fprintf(&labelled, "**%s**\n- %s\n", sourceHeading(source), strings.Join(own, "\n- "))
+			}
+		}
+		// Clients can have documents of the same name: keep them apart.
+		if selection.explicit && len(paths) > 0 {
+			return mcp.NewToolResultText(labelled.String()), nil
 		}
 		slices.Sort(paths)
 		paths = slices.Compact(paths)
 
-		// Filter by prefix.
 		var b strings.Builder
-		count := 0
 		for _, p := range paths {
-			if prefix != "" && !strings.HasPrefix(p, prefix) {
-				continue
-			}
 			fmt.Fprintf(&b, "- %s\n", p)
-			count++
 		}
 
-		if count == 0 {
+		if len(paths) == 0 {
 			return mcp.NewToolResultText("No documents found."), nil
 		}
 		return mcp.NewToolResultText(b.String()), nil
@@ -1200,11 +1301,11 @@ func regexScanHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolHan
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		repo, err := searchRepoArgument(req)
+		selection, err := requestSources(idx, req)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		filter := corpusFilter(idx, repo, scope)
+		filter := selection.filter(scope)
 
 		limit := 50
 		if v, err := req.RequireFloat("limit"); err == nil {
@@ -1244,7 +1345,9 @@ func regexScanHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolHan
 			matches = append(matches, regexMatch{entry, r.Text})
 		}
 		res := mcp.NewToolResultText(fmt.Sprintf("Found %d matches in scope %s.\n\n", len(matches), scope) + b.String())
-		res.StructuredContent = map[string]any{"scope": scope, "results": matches}
+		meta := map[string]any{"scope": scope, "results": matches}
+		selection.describe(meta)
+		res.StructuredContent = meta
 		return res, nil
 	}
 }
@@ -1259,12 +1362,73 @@ func resolveRepo(idx *indexer.Indexer, repoName, relPath string, root bool) (ind
 	if !ok {
 		return indexer.RepoConfig{}, "", fmt.Errorf("unknown repo: %s", repoName)
 	}
-	if !repo.IsGitLab() {
+	if !repo.IsGit() {
 		return indexer.RepoConfig{}, "", fmt.Errorf("repo %s is read-only", repoName)
 	}
 
 	full, err := repo.ResolvePath(relPath, root)
 	return repo, full, err
+}
+
+// gitTools names the tool behind each write to a Git source and the status it
+// reports.
+var gitTools = map[string]struct{ tool, status string }{
+	indexer.GitCreate: {"create_document", "created"},
+	indexer.GitUpdate: {"update_document", "updated"},
+	indexer.GitDelete: {"delete_document", "deleted"},
+	indexer.GitPatch:  {"patch_section", "patched"},
+	indexer.GitInsert: {"insert_section", "inserted"},
+}
+
+// writeGit runs one write to a Git source and reports it. The extra
+// fields are added to a successful answer.
+func writeGit(ctx context.Context, idx *indexer.Indexer, rx *reindexer, repo indexer.RepoConfig, displayPath string, change indexer.GitChange, extra ...string) *mcp.CallToolResult {
+	// Without a subject the actor trailer would become the subject.
+	if strings.TrimSpace(change.Message) == "" {
+		return mcp.NewToolResultError("commit_message must not be empty")
+	}
+	actor, tool := auth.ActorFromContext(ctx), gitTools[change.Op].tool
+	change.Message = annotateCommit(change.Message, actor)
+	written, err := idx.WriteGit(ctx, repo, change)
+	attrs := []any{"actor", actor, "repo", repo.Name, "path", change.Path, "op", change.Op, "outcome", indexer.WriteOutcome(err)}
+	if err != nil {
+		// The reason is written by the server and holds no remote diagnostics.
+		// A refused section edit quotes headings, which stay out of the log.
+		reason, answer := err.Error(), err.Error()
+		var lost *subsectionsLostError
+		switch {
+		case errors.As(err, &lost):
+			reason = fmt.Sprintf("replace would drop %d subsections", len(lost.missing))
+		case errors.Is(err, indexer.ErrEditRefused):
+			reason = "the edit does not apply to the document"
+		}
+		slog.Warn("Git write failed", append(attrs, "reason", reason)...)
+		if errors.Is(err, indexer.ErrWriteUnknown) {
+			rx.after(repo, tool)
+			if change.Edit != nil {
+				answer += ". Repeating an insert or append that did land adds the text twice"
+			}
+		}
+		return mcp.NewToolResultError(answer)
+	}
+	slog.Info("Git write committed", append(attrs, "commit", written.Commit)...)
+	rx.after(repo, tool)
+	fields := map[string]string{"status": gitTools[change.Op].status, "path": displayPath, "repo": repo.Name}
+	if repo.WorkspaceID != "" {
+		// The path is the one of the request. The file cannot be mistaken for
+		// that of another client in the same repository.
+		fields["workspace"], fields["workspace_name"], fields["file"] = repo.WorkspaceID, repo.WorkspaceName, change.Path
+	}
+	for i := 0; i+1 < len(extra); i += 2 {
+		fields[extra[i]] = extra[i+1]
+	}
+	if written.Commit != "" {
+		fields["commit"] = written.Commit
+	}
+	if written.Revision != "" {
+		fields["revision"] = written.Revision
+	}
+	return writeResult(fields)
 }
 
 // sqlstateQueryCanceled is PostgreSQL's query_canceled (statement_timeout).
@@ -1280,66 +1444,6 @@ func isQueryTimeout(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
 }
 
-// errNoChanges means an edit produced exactly the current file content.
-var errNoChanges = errors.New("no changes made")
-
-// editAttempts bounds re-reads when concurrent writers keep moving the file.
-const editAttempts = 3
-
-// commitEdit applies edit to the current content of a file and commits the
-// result with optimistic locking (last_commit_id). If someone else changed
-// the file in between, GitLab refuses the commit; the edit is then re-applied
-// to the fresh content, so concurrent section edits of one document both land
-// instead of the later one silently erasing the earlier.
-func commitEdit(ctx context.Context, gl *glclient.Client, repo indexer.RepoConfig, fullPath, message string, edit func(string) (string, error)) error {
-	for attempt := 1; ; attempt++ {
-		f, err := gl.GetFileForEdit(ctx, repo.Project, fullPath, repo.Branch)
-		if err != nil {
-			if errors.Is(err, glclient.ErrFileTooLarge) {
-				return fmt.Errorf("%w: section edits need the whole file and are refused above %d bytes — nothing was committed", err, glclient.MaxFileSize)
-			}
-			return fmt.Errorf("failed to get file: %w", err)
-		}
-		result, err := edit(string(f.Content))
-		if err != nil {
-			return err
-		}
-		if result == string(f.Content) {
-			return errNoChanges
-		}
-		// Past this point a client disconnect must not cut the commit or its
-		// verification, or the outcome would stay unknown.
-		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
-		commitErr := gl.CommitFiles(commitCtx, repo.Project, repo.Branch, message, []glclient.CommitAction{
-			{Action: "update", FilePath: fullPath, Content: result, LastCommitID: f.LastCommitID},
-		})
-		if commitErr == nil {
-			cancel()
-			return nil
-		}
-		// A failed call does not prove a failed commit: a timeout or a 502 can
-		// arrive after GitLab applied it. Re-read the file before deciding,
-		// otherwise our own commit would look like someone else's and the edit
-		// would be applied twice.
-		now, err := gl.GetFileForEdit(commitCtx, repo.Project, fullPath, repo.Branch)
-		cancel()
-		switch {
-		case err != nil:
-			return fmt.Errorf("commit outcome unknown (%v) and the file could not be re-read (%v) — check it with get_document before retrying", commitErr, err)
-		case string(now.Content) == result:
-			slog.Warn("commit reported an error but the file holds the edit, treating as committed",
-				"path", fullPath, "repo", repo.Name, "reason", lookupFailure(commitErr))
-			return nil
-		case now.LastCommitID == f.LastCommitID:
-			return fmt.Errorf("commit failed: %w", commitErr)
-		case attempt == editAttempts:
-			return fmt.Errorf("file %s kept changing under concurrent edits, gave up after %d attempts — nothing was committed", fullPath, attempt)
-		}
-		slog.Info("concurrent edit detected, re-applying on fresh content",
-			"path", fullPath, "repo", repo.Name, "attempt", attempt, "read_at", f.LastCommitID, "now", now.LastCommitID)
-	}
-}
-
 // writeResult renders a write tool's JSON answer.
 func writeResult(fields map[string]string) *mcp.CallToolResult {
 	data, _ := json.Marshal(fields)
@@ -1351,12 +1455,13 @@ func writeResult(fields map[string]string) *mcp.CallToolResult {
 // so git history alone can't tell "who changed this" — the trailer and the
 // matching slog line together form the audit trail.
 func annotateCommit(msg, actor string) string {
+	// A name from a token must not start a trailer of its own.
+	actor = strings.Join(strings.FieldsFunc(actor, func(r rune) bool { return r == '\r' || r == '\n' }), " ")
 	return fmt.Sprintf("%s\n\nmcp-actor: %s", strings.TrimRight(msg, "\n"), actor)
 }
 
-func createDocumentHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
+func createDocumentHandler(idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		actor := auth.ActorFromContext(ctx)
 		path, err := req.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError("path parameter is required"), nil
@@ -1370,88 +1475,21 @@ func createDocumentHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reinde
 			return mcp.NewToolResultError("commit_message parameter is required"), nil
 		}
 
-		repoName, _ := req.RequireString("repo")
+		repoName, err := documentRepo(idx, req, true)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		root, _ := req.RequireBool("root")
 		repo, fullPath, err := resolveRepo(idx, repoName, path, root)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-
-		// GitLab itself refuses "create" for an existing file, so the check
-		// below only turns that into a clearer message.
-		_, exists, err := gl.FileLastCommit(ctx, repo.Project, fullPath, repo.Branch)
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to check file: %v", err)), nil
-		}
-		if exists {
-			return mcp.NewToolResultError(fmt.Sprintf("file already exists: %s — use update_document instead", path)), nil
-		}
-
-		err = gl.CommitFiles(ctx, repo.Project, repo.Branch, annotateCommit(commitMsg, actor), []glclient.CommitAction{
-			{Action: "create", FilePath: fullPath, Content: content},
-		})
-		if err != nil {
-			slog.Error("create_document failed", "reason", lookupFailure(err), "actor", actor, "path", fullPath, "repo", repo.Name)
-			return mcp.NewToolResultError(fmt.Sprintf("commit failed: %v", err)), nil
-		}
-
-		slog.Info("document created", "actor", actor, "path", fullPath, "repo", repo.Name)
-		rx.after(repo, "create_document")
-		return writeResult(map[string]string{"status": "created", "path": path, "repo": repo.Name}), nil
+		return writeGit(ctx, idx, rx, repo, path, indexer.GitChange{Op: indexer.GitCreate, Path: fullPath, Content: content, Message: commitMsg}), nil
 	}
 }
 
-// guardedWrite commits a whole-file update or delete of an existing file. The
-// commit carries the version the caller saw (expected_last_commit_id from
-// get_document) or, without it, the version read just now, so GitLab refuses
-// it if the file changed in between instead of overwriting that change.
-func guardedWrite(ctx context.Context, gl *glclient.Client, repo indexer.RepoConfig, fullPath, displayPath, expected, message string, action glclient.CommitAction) error {
-	current, exists, err := gl.FileLastCommit(ctx, repo.Project, fullPath, repo.Branch)
-	if err != nil {
-		return fmt.Errorf("failed to check file: %w", err)
-	}
-	if !exists {
-		return fmt.Errorf("file not found: %s", displayPath)
-	}
-	if expected != "" && expected != current {
-		return fmt.Errorf("file %s changed since you read it (last_commit_id is now %s, you read %s) — re-read it with get_document and reapply your change; nothing was committed", displayPath, current, expected)
-	}
-	action.LastCommitID = current
-	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
-	defer cancel()
-	commitErr := gl.CommitFiles(commitCtx, repo.Project, repo.Branch, message, []glclient.CommitAction{action})
-	if commitErr == nil {
-		return nil
-	}
-	// As in commitEdit: the error may have arrived after GitLab applied the
-	// commit, so look at the file before reporting anything.
-	if action.Action == "delete" {
-		_, stillThere, err := gl.FileLastCommit(commitCtx, repo.Project, fullPath, repo.Branch)
-		switch {
-		case err != nil:
-			return fmt.Errorf("delete outcome unknown (%v) and the file could not be checked (%v) — check it before retrying", commitErr, err)
-		case !stillThere:
-			slog.Warn("delete reported an error but the file is gone, treating as committed", "path", fullPath, "reason", lookupFailure(commitErr))
-			return nil
-		}
-		return fmt.Errorf("commit failed: %w", commitErr)
-	}
-	now, err := gl.GetFileForEdit(commitCtx, repo.Project, fullPath, repo.Branch)
-	switch {
-	case err != nil:
-		return fmt.Errorf("update outcome unknown (%v) and the file could not be re-read (%v) — check it with get_document before retrying", commitErr, err)
-	case string(now.Content) == action.Content:
-		slog.Warn("update reported an error but the file holds the new content, treating as committed", "path", fullPath, "reason", lookupFailure(commitErr))
-		return nil
-	case now.LastCommitID != current:
-		return fmt.Errorf("file %s was changed by someone else while writing (last_commit_id is now %s) — re-read it with get_document and reapply your change; nothing was committed", displayPath, now.LastCommitID)
-	}
-	return fmt.Errorf("commit failed: %w", commitErr)
-}
-
-func updateDocumentHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
+func updateDocumentHandler(idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		actor := auth.ActorFromContext(ctx)
 		path, err := req.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError("path parameter is required"), nil
@@ -1464,31 +1502,26 @@ func updateDocumentHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reinde
 		if err != nil {
 			return mcp.NewToolResultError("commit_message parameter is required"), nil
 		}
-		expected, _ := req.RequireString("expected_last_commit_id")
+		expected, _ := req.RequireString("expected_revision")
+		if expected == "" {
+			return mcp.NewToolResultError(revisionRequired), nil
+		}
 
-		repoName, _ := req.RequireString("repo")
+		repoName, err := documentRepo(idx, req, true)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		root, _ := req.RequireBool("root")
 		repo, fullPath, err := resolveRepo(idx, repoName, path, root)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-
-		err = guardedWrite(ctx, gl, repo, fullPath, path, expected, annotateCommit(commitMsg, actor),
-			glclient.CommitAction{Action: "update", FilePath: fullPath, Content: content})
-		if err != nil {
-			slog.Warn("update_document refused or failed", "reason", lookupFailure(err), "actor", actor, "path", fullPath, "repo", repo.Name)
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		slog.Info("document updated", "actor", actor, "path", fullPath, "repo", repo.Name, "guarded_by_caller", expected != "")
-		rx.after(repo, "update_document")
-		return writeResult(map[string]string{"status": "updated", "path": path, "repo": repo.Name}), nil
+		return writeGit(ctx, idx, rx, repo, path, indexer.GitChange{Op: indexer.GitUpdate, Path: fullPath, Content: content, Revision: expected, Message: commitMsg}), nil
 	}
 }
 
-func deleteDocumentHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
+func deleteDocumentHandler(idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		actor := auth.ActorFromContext(ctx)
 		path, err := req.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError("path parameter is required"), nil
@@ -1497,25 +1530,21 @@ func deleteDocumentHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reinde
 		if err != nil {
 			return mcp.NewToolResultError("commit_message parameter is required"), nil
 		}
-		expected, _ := req.RequireString("expected_last_commit_id")
+		expected, _ := req.RequireString("expected_revision")
+		if expected == "" {
+			return mcp.NewToolResultError(revisionRequired), nil
+		}
 
-		repoName, _ := req.RequireString("repo")
+		repoName, err := documentRepo(idx, req, true)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		root, _ := req.RequireBool("root")
 		repo, fullPath, err := resolveRepo(idx, repoName, path, root)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-
-		err = guardedWrite(ctx, gl, repo, fullPath, path, expected, annotateCommit(commitMsg, actor),
-			glclient.CommitAction{Action: "delete", FilePath: fullPath})
-		if err != nil {
-			slog.Warn("delete_document refused or failed", "reason", lookupFailure(err), "actor", actor, "path", fullPath, "repo", repo.Name)
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		slog.Warn("document deleted", "actor", actor, "path", fullPath, "repo", repo.Name)
-		rx.after(repo, "delete_document")
-		return writeResult(map[string]string{"status": "deleted", "path": path, "repo": repo.Name}), nil
+		return writeGit(ctx, idx, rx, repo, path, indexer.GitChange{Op: indexer.GitDelete, Path: fullPath, Revision: expected, Message: commitMsg}), nil
 	}
 }
 
@@ -1558,9 +1587,9 @@ func getTOCHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolHandle
 			return mcp.NewToolResultError("filename parameter is required"), nil
 		}
 
-		repoName := "knowledge-base"
-		if r, err := req.RequireString("repo"); err == nil && r != "" {
-			repoName = r
+		repoName, err := documentRepo(idx, req, false)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 
 		maxDepth := 6
@@ -1581,11 +1610,17 @@ func getTOCHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolHandle
 		}
 
 		// An old duplicate suffix can identify a different section after
-		// a parser upgrade. Never expose unverified GitLab Markdown paths,
+		// a parser upgrade. Never expose unverified Git Markdown paths,
 		// even briefly while a previous replica is still writing.
 		versioned := !snapshot && indexer.IsMarkdownPath(fullPath)
+		// Rows can outlive a change of the configured path or extensions. The
+		// live read below decides about a path which is no longer selected.
+		source, ok := idx.FindRepo(resolvedRepo)
+		indexed := ok && source.Indexes(fullPath)
 		var rows []store.HeadingRow
-		if versioned {
+		if !indexed {
+			slog.Debug("get_toc: path not selected for the index", "repo", resolvedRepo, "path", fullPath)
+		} else if versioned {
 			if reader, ok := st.(store.CurrentHeadingReader); ok {
 				rows, err = reader.ListCurrentHeadingsForFile(ctx, resolvedRepo, fullPath, maxDepth, indexer.HeadingParserVersion)
 			}
@@ -1602,15 +1637,17 @@ func getTOCHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolHandle
 				indent := strings.Repeat("  ", h.Level-1)
 				fmt.Fprintf(&b, "%s- %s (lines %d–%d)\n", indent, h.HeadingPath, h.LineStart+1, h.LineEnd)
 			}
-			return mcp.NewToolResultText(b.String()), nil
+			return withSource(idx, resolvedRepo, fullPath, mcp.NewToolResultText(b.String())), nil
 		}
 
 		// Stale or missing index — fall back to live fetch + parse and bump
 		// the stale counter. Happens for files that haven't been indexed yet
 		// or whose heading rows are still pending the worker.
-		metrics.HeadingIndexStale.WithLabelValues(resolvedRepo).Inc()
-		slog.Warn("get_toc: PG index missing or stale, falling back to live parse",
-			"repo", resolvedRepo, "path", fullPath)
+		if indexed {
+			metrics.HeadingIndexStale.WithLabelValues(resolvedRepo).Inc()
+			slog.Warn("get_toc: PG index missing or stale, falling back to live parse",
+				"repo", resolvedRepo, "path", fullPath)
+		}
 
 		doc, err := idx.ReadDocument(ctx, resolvedRepo, fullPath, "")
 		if err != nil {
@@ -1629,27 +1666,8 @@ func getTOCHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolHandle
 			indent := strings.Repeat("  ", h.Level-1)
 			fmt.Fprintf(&b, "%s- %s (lines %d–%d)\n", indent, h.Path, h.LineStart+1, h.LineEnd)
 		}
-		return mcp.NewToolResultText(b.String()), nil
+		return withSource(idx, resolvedRepo, fullPath, mcp.NewToolResultText(b.String())), nil
 	}
-}
-
-// excerptHeading finds the innermost section containing the complete passage.
-func excerptHeading(content, excerpt string) (string, error) {
-	content = strings.ReplaceAll(content, "\r\n", "\n")
-	excerpt = strings.TrimSpace(strings.ReplaceAll(excerpt, "\r\n", "\n"))
-	start := strings.Index(content, excerpt)
-	if excerpt == "" || start < 0 || strings.LastIndex(content, excerpt) != start {
-		return "", errors.New("excerpt is absent or ambiguous in source; use get_toc")
-	}
-	first := strings.Count(content[:start], "\n")
-	last := first + strings.Count(excerpt, "\n")
-	path := ""
-	for _, h := range markdown.ParseHeadings(content) {
-		if h.LineStart <= first && last < h.LineEnd {
-			path = h.Path
-		}
-	}
-	return path, nil
 }
 
 func readSectionHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolHandlerFunc {
@@ -1665,9 +1683,9 @@ func readSectionHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolH
 			return mcp.NewToolResultError("provide exactly one of heading_path or excerpt"), nil
 		}
 
-		repoName := "knowledge-base"
-		if r, err := req.RequireString("repo"); err == nil && r != "" {
-			repoName = r
+		repoName, err := documentRepo(idx, req, false)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 
 		includeChildren := true
@@ -1706,7 +1724,7 @@ func readSectionHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolH
 				}
 				return labelReadSection(idx, resolvedRepo, fullPath, excerpt), nil
 			}
-			headingPath, err = excerptHeading(string(content), excerpt)
+			headingPath, err = markdown.ExcerptHeading(string(content), excerpt)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -1734,6 +1752,9 @@ func readSectionHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolH
 	}
 }
 
+// sectionEditNote tells agents how section edits treat concurrent changes.
+const sectionEditNote = "The edit is applied to the current file of the branch, so no revision is needed; of two edits of one section the later one wins."
+
 const (
 	patchReplaceBody = "replace_body"
 	patchReplace     = "replace"
@@ -1749,7 +1770,7 @@ var (
 
 func newPatchSectionTool() (mcp.Tool, *jsonschema.Resolved) {
 	tool := mcp.NewTool("patch_section",
-		mcp.WithDescription("Modify a section in a document. Commits to the configured branch.\n\n"+
+		mcp.WithDescription("Modify a section in a Git document and commit to the configured branch. "+sectionEditNote+"\n\n"+
 			"Ops:\n"+
 			"- replace_body: replace only the section's own text (heading line to its first nested subheading). Heading and subsections stay untouched. Use this to fix a paragraph or table of a section. content = body text without headings.\n"+
 			"- replace: replace the WHOLE section, heading line AND all nested subsections, with content. content must start with the heading and must contain every subsection to keep. If a current subsection is missing from content, the call is refused and nothing is committed; pass drop_children=true to delete them on purpose.\n"+
@@ -1821,7 +1842,7 @@ func patchSectionInputError(args map[string]any) *mcp.CallToolResult {
 // patchSectionHandler intentionally does NOT consult document_headings for
 // line ranges. Write paths must re-parse freshly fetched content because the
 // PG heading index can lag commits by up to a few seconds (worker tick).
-func patchSectionHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
+func patchSectionHandler(idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if err := patchSectionSchema.Validate(req.GetRawArguments()); err != nil {
 			return patchSectionInputError(req.GetArguments()), nil
@@ -1833,34 +1854,23 @@ func patchSectionHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reindexe
 			return mcp.NewToolResultErrorf("patch_section: content is required for %s", op), nil
 		}
 
-		actor := auth.ActorFromContext(ctx)
 		filename := req.GetString("filename", "")
 		headingPath := req.GetString("heading_path", "")
 		commitMsg := req.GetString("commit_message", "")
 		dropChildren := req.GetBool("drop_children", false)
-		repoName := req.GetString("repo", "")
+		repoName, err := documentRepo(idx, req, true)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		root := req.GetBool("root", false)
 		repo, fullPath, err := resolveRepo(idx, repoName, filename, root)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-
-		err = commitEdit(ctx, gl, repo, fullPath, annotateCommit(commitMsg, actor), func(original string) (string, error) {
+		edit := func(original string) (string, error) {
 			return applySectionPatch(original, op, headingPath, content, dropChildren)
-		})
-		if err != nil {
-			var lost *subsectionsLostError
-			if errors.As(err, &lost) {
-				slog.Warn("patch_section replace refused: subsections would be lost", "actor", actor, "path", fullPath, "repo", repo.Name, "missing", len(lost.missing))
-			} else if !errors.Is(err, errNoChanges) {
-				slog.Error("patch_section failed", "reason", lookupFailure(err), "actor", actor, "path", fullPath, "repo", repo.Name, "op", op)
-			}
-			return mcp.NewToolResultError(err.Error()), nil
 		}
-
-		slog.Info("section patched", "actor", actor, "path", fullPath, "repo", repo.Name, "op", op)
-		rx.after(repo, "patch_section")
-		return writeResult(map[string]string{"status": "patched", "path": filename, "repo": repo.Name, "op": op}), nil
+		return writeGit(ctx, idx, rx, repo, filename, indexer.GitChange{Op: indexer.GitPatch, Path: fullPath, Edit: edit, Message: commitMsg}, "op", op), nil
 	}
 }
 
@@ -1915,9 +1925,8 @@ func (e *subsectionsLostError) Error() string {
 // insertSectionHandler intentionally does NOT consult document_headings for
 // line ranges. Write paths must re-parse freshly fetched content because the
 // PG heading index can lag commits by up to a few seconds (worker tick).
-func insertSectionHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
+func insertSectionHandler(idx *indexer.Indexer, rx *reindexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		actor := auth.ActorFromContext(ctx)
 		filename, err := req.RequireString("filename")
 		if err != nil {
 			return mcp.NewToolResultError("filename parameter is required"), nil
@@ -1953,32 +1962,25 @@ func insertSectionHandler(gl *glclient.Client, idx *indexer.Indexer, rx *reindex
 			return mcp.NewToolResultError("content must start with a valid heading line (e.g. '## New Section')"), nil
 		}
 
-		repoName, _ := req.RequireString("repo")
+		repoName, err := documentRepo(idx, req, true)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		root, _ := req.RequireBool("root")
 		repo, fullPath, err := resolveRepo(idx, repoName, filename, root)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-
-		err = commitEdit(ctx, gl, repo, fullPath, annotateCommit(commitMsg, actor), func(original string) (string, error) {
+		edit := func(original string) (string, error) {
 			return markdown.InsertAtSection(original, headingPath, position, content)
-		})
-		if err != nil {
-			if !errors.Is(err, errNoChanges) {
-				slog.Error("insert_section failed", "reason", lookupFailure(err), "actor", actor, "path", fullPath, "repo", repo.Name)
-			}
-			return mcp.NewToolResultError(err.Error()), nil
 		}
-
-		slog.Info("section inserted", "actor", actor, "path", fullPath, "repo", repo.Name, "position", position)
-		rx.after(repo, "insert_section")
-		return writeResult(map[string]string{"status": "inserted", "path": filename, "repo": repo.Name, "position": position}), nil
+		return writeGit(ctx, idx, rx, repo, filename, indexer.GitChange{Op: indexer.GitInsert, Path: fullPath, Edit: edit, Message: commitMsg}, "position", position), nil
 	}
 }
 
 func browseDocumentsHandler(st store.VectorStore, idx *indexer.Indexer) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		repoName, err := searchRepoArgument(req)
+		selection, err := requestSources(idx, req)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -1996,22 +1998,23 @@ func browseDocumentsHandler(st store.VectorStore, idx *indexer.Indexer) server.T
 		}
 
 		type repoEntry struct {
-			name  string
-			paths []string
+			name, label string
+			paths       []string
 		}
 		var repos []repoEntry
-		filter := corpusFilter(idx, repoName, store.ScopeAll)
-		for _, repo := range filter.Repos {
+		filter := selection.filter(store.ScopeAll)
+		for _, source := range selection.sources {
+			repo := source.Name
 			paths, err := st.ListPaths(ctx, repo)
 			if err != nil {
-				if repoName != "" {
+				if selection.repo != "" {
 					return mcp.NewToolResultError("failed to list documents"), nil
 				}
 				slog.Warn("browse_documents: ListPaths failed", "repo", repo, "reason", lookupFailure(err))
 				continue
 			}
 			if len(paths) > 0 {
-				repos = append(repos, repoEntry{name: repo, paths: paths})
+				repos = append(repos, repoEntry{name: repo, label: sourceHeading(source), paths: paths})
 			}
 		}
 
@@ -2029,8 +2032,8 @@ func browseDocumentsHandler(st store.VectorStore, idx *indexer.Indexer) server.T
 				continue
 			}
 
-			if len(repos) > 1 {
-				fmt.Fprintf(&b, "**%s**\n", re.name)
+			if selection.explicit || len(repos) > 1 {
+				fmt.Fprintf(&b, "**%s**\n", re.label)
 			}
 
 			if headingDepth == 0 {
@@ -2041,7 +2044,7 @@ func browseDocumentsHandler(st store.VectorStore, idx *indexer.Indexer) server.T
 			} else {
 				// Files + headings, served from PG document_headings index.
 				// One SQL call per repo replaces the previous 200-file cap and
-				// parallel GitLab fetches.
+				// parallel file reads.
 				hdgs, err := st.ListHeadingsByPrefix(ctx, re.name, prefix, headingDepth)
 				if err != nil {
 					slog.Warn("browse_documents: ListHeadingsByPrefix failed",
@@ -2090,6 +2093,7 @@ type searchHeadingsResult struct {
 // searchHeadingsResponse is the JSON envelope for search_headings.
 type searchHeadingsResponse struct {
 	Scope              store.SearchScope      `json:"scope"`
+	Workspaces         []workspaceRef         `json:"workspaces,omitempty"`
 	Results            []searchHeadingsResult `json:"results"`
 	Degraded           bool                   `json:"degraded"`
 	BackfillInProgress bool                   `json:"backfill_in_progress"`
@@ -2106,11 +2110,11 @@ func searchHeadingsHandler(emb *embedder.Embedder, st store.VectorStore, idx *in
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		repoName, err := searchRepoArgument(req)
+		selection, err := requestSources(idx, req)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		filter := corpusFilter(idx, repoName, scope)
+		repoName, filter := selection.repo, selection.filter(scope)
 		eligible := filter.SearchRepos()
 		hasSources := len(eligible) > 0
 
@@ -2125,7 +2129,7 @@ func searchHeadingsHandler(emb *embedder.Embedder, st store.VectorStore, idx *in
 			maxResults = 100
 		}
 
-		// Use "all" as the metric label for an unfiltered search.
+		// Use "all" as the metric label for a search without a repository.
 		repoLabel := repoName
 		if repoLabel == "" {
 			repoLabel = "all"
@@ -2188,20 +2192,12 @@ func searchHeadingsHandler(emb *embedder.Embedder, st store.VectorStore, idx *in
 			results = append(results, result)
 		}
 
-		snapshotBackfill := false
-		if hasSources && metrics.GetBackfillPendingRepos() > 0 {
-			for _, source := range idx.Repos() {
-				if source.UsesSnapshot() && slices.Contains(eligible, source.Name) {
-					snapshotBackfill = true
-					break
-				}
-			}
-		}
 		resp := searchHeadingsResponse{
 			Scope:              scope,
+			Workspaces:         workspacesOf(selection.sources),
 			Results:            results,
 			Degraded:           degraded,
-			BackfillInProgress: snapshotBackfill,
+			BackfillInProgress: backfillInProgress(selection, eligible),
 		}
 		body, err := json.Marshal(resp)
 		if err != nil {
@@ -2287,7 +2283,7 @@ func backfillIfNeeded(ctx context.Context, idx *indexer.Indexer, st store.Vector
 
 	var pending []indexer.RepoConfig
 	for _, repo := range repos {
-		// GitLab polls refresh missing and outdated files under their
+		// Git polls refresh missing and outdated files under their
 		// repo lock. A concurrent unversioned backfill could undo them.
 		if !repo.IsAtlas() {
 			continue
@@ -2314,6 +2310,10 @@ func backfillIfNeeded(ctx context.Context, idx *indexer.Indexer, st store.Vector
 		pending = append(pending, repo)
 	}
 
+	for _, repo := range pending {
+		headingBackfills.add(repo.Name)
+		defer headingBackfills.done(repo.Name) // also when the context ends early
+	}
 	metrics.HeadingBackfillPendingRepos.Add(float64(len(pending)))
 	if len(pending) == 0 {
 		slog.Info("heading backfill: nothing to do")
@@ -2333,6 +2333,7 @@ func backfillIfNeeded(ctx context.Context, idx *indexer.Indexer, st store.Vector
 		} else {
 			slog.Info("heading backfill: done", "repo", repo.Name)
 		}
+		headingBackfills.done(repo.Name)
 		metrics.HeadingBackfillPendingRepos.Dec()
 	}
 	slog.Info("heading backfill: complete")
@@ -2562,10 +2563,15 @@ search_headings and regex_scan use operational scope by default. Set scope to re
 Pass heading_path from get_toc verbatim, for example "# Title / ## Section / ### Subsection".
 Paths are relative to the configured source prefix unless root=true. Use root=true for top-level files such as README.md.
 Copy repo and filename (File in text or file in search_headings) from a search result into get_document, get_toc or read_section without root=true. The path field is relative to the repository root. When a result includes read_section arguments, pass that entire object unchanged to verify the revision.
-Omit repo for cross-repository search. The default repository for document reads is knowledge-base. Search supports Russian and English stemming.
+` + sharedRepoDefaults + ` Search supports Russian and English stemming.
 
 search_headings returns results, degraded and backfill_in_progress. When degraded is true the server used full-text search only. Results can be partial while backfill_in_progress is true.`
 
+const (
+	revisionArgument = "Blob ID of the file as you read it: revision shown by get_document, or expected_revision of a search result"
+	revisionRequired = "expected_revision parameter is required: pass the revision shown by get_document or a search result"
+)
+
 const writeInstructions = `
 
-GitLab writes commit to the configured branch and trigger incremental reindexing. Use get_toc before patch_section or insert_section. For edits to section text, replace_body preserves subsections. A full section replacement that drops subsections requires drop_children=true. Use get_document to obtain the revision before updating or deleting a file.`
+Writes commit to the configured branch and trigger incremental reindexing. The write tools work on Git sources. Use get_toc before patch_section or insert_section. For edits to section text, replace_body preserves subsections. A full section replacement that drops subsections requires drop_children=true. Use get_document to obtain the revision before updating or deleting a file; section edits need none.`

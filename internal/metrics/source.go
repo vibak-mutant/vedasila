@@ -44,12 +44,20 @@ var (
 		Buckets: []float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 900, 1800, 3600},
 	}, []string{"repo", "status"})
 
-	// @metric description Documents in the last confirmed source corpus, including eligible GitLab files without searchable chunks.
-	// @metric calculation Set to the distinct eligible GitLab path count or rendered Atlas document count after a fully successful poll; absent before the first success.
+	// @metric description Documents in the last confirmed source corpus, including eligible Git files without searchable chunks.
+	// @metric calculation Set to the distinct eligible Git path count or rendered Atlas document count after a fully successful poll; absent before the first success.
 	// @label repo Source name from the configured REPOS_CONFIG list.
 	sourceCorpusDocuments = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "mcp_kb_source_corpus_documents",
 		Help: "Documents in the last confirmed source corpus; absent before the first success.",
+	}, []string{"repo"})
+
+	// @metric description Selected files over the size limit which source polls on this process left out of the index.
+	// @metric calculation Incremented once per such file in every poll that finds it, after rows of its earlier version are removed; does not make the poll fail.
+	// @label repo Source name from the configured REPOS_CONFIG list.
+	SourceOversizedFiles = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "mcp_kb_source_oversized_files_total",
+		Help: "Files over the size limit left out of the index, counted in every source poll on this process.",
 	}, []string{"repo"})
 
 	// @metric description Failures while extracting or updating the structural heading index for a source on this process.

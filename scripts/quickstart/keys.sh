@@ -16,7 +16,3 @@ done
 chown 0:10001 /run/api/key
 chmod 0440 /run/api/key
 chown 10001:10001 /trust
-
-# A previous image may have created new objects after a rollback. Repair
-# only mismatched entries, without following symlinks or crossing mounts.
-find /cache -xdev \( ! -user 10001 -o ! -group 10001 \) -exec chown -h 10001:10001 {} +

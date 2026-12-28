@@ -28,4 +28,13 @@ spec:
                 name: {{ include "vedasila.name" . }}
                 port:
                   name: http
+          {{- if .Values.webEnabled }}
+          - path: /ui
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "vedasila.name" . }}
+                port:
+                  name: http
+          {{- end }}
 {{- end }}

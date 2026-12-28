@@ -12,12 +12,12 @@ func TestDualHandler_FormatsByLevelAndMasksSecrets(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(NewDualHandler(&buf, slog.LevelInfo)).With("service", "vedasila")
 
-	log.Info("indexed", "repo", "kb", "GITLAB_TOKEN", "glpat-x")
+	log.Info("indexed", "repo", "kb", "GIT_TOKEN", "secret-x")
 	line := buf.String()
 	if !strings.Contains(line, "level=INFO") || !strings.Contains(line, "repo=kb") {
 		t.Errorf("info line is not logfmt: %q", line)
 	}
-	if strings.Contains(line, "glpat-x") || !strings.Contains(line, "GITLAB_TOKEN=***") {
+	if strings.Contains(line, "secret-x") || !strings.Contains(line, "GIT_TOKEN=***") {
 		t.Errorf("token not masked: %q", line)
 	}
 

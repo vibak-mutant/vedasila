@@ -5,7 +5,9 @@ import (
 	"errors"
 	"maps"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,9 +212,9 @@ func pgxRows(t *testing.T, pg *store.PgvectorStore, ctx context.Context) (map[st
 	return out, nil
 }
 
-// GitLab file that becomes empty: chunks and headings removed, SHA tracked,
+// A file that becomes empty: chunks and headings removed, SHA tracked,
 // not fetched again.
-func TestPgGitLabEmptyFile(t *testing.T) {
+func TestPgEmptyFile(t *testing.T) {
 	pg, count := newPgIndexerStore(t)
 	ctx := context.Background()
 	tree := newFakeTree(map[string]fakeFile{"a.md": gitTestFile("# A\n\n## Part\n\nbody")})
@@ -237,4 +239,65 @@ func TestPgGitLabEmptyFile(t *testing.T) {
 	if res := idx.IndexRepo(ctx, testRepo, false); res.Message != "Already up to date" || tree.fetchCalls.Load() != fetches {
 		t.Fatalf("emptied file refetched: %+v", res)
 	}
+}
+
+// Each replica keeps its own clone fresh, also while another one holds the
+// repository's indexing lock.
+func TestPgGitSourceReplicaWithoutIndexLock(t *testing.T) {
+	pg, _ := newPgIndexerStore(t)
+	g := newGitFixture(t)
+	g.commit(gitDoc, gitFirst)
+	r := g.repo()
+	r.Interval = "10s"
+	mustIndex(t, newTestIndexer(pg, nil, &fakeEmbedder{}, r), r)
+	release, acquired, err := pg.TryLockRepo(t.Context(), r.Name)
+	if err != nil || !acquired {
+		t.Fatalf("lock: %v %v", acquired, err)
+	}
+	defer release()
+
+	t.Run("first read", func(t *testing.T) {
+		t.Setenv("GIT_CACHE_DIR", t.TempDir())
+		mustRead(t, newTestIndexer(pg, nil, &fakeEmbedder{}, r), "", gitFirst)
+	})
+	t.Run("poll", func(t *testing.T) {
+		t.Setenv("GIT_CACHE_DIR", t.TempDir())
+		emb := &fakeEmbedder{}
+		idx := newTestIndexer(pg, nil, emb, r)
+		ctx, cancel := context.WithCancel(t.Context())
+		var ready atomic.Bool
+		wait := idx.StartPolling(ctx, &ready)
+		defer func() { cancel(); wait() }()
+		eventually(t, 5*time.Second, "clone of the new replica", func() bool { return cloneHolds(t, r, gitFirst) })
+		mustRead(t, idx, blobOf(gitFirst), gitFirst)
+		// A requested reindex waits for the lock without reading any file.
+		queued := make(chan struct{})
+		go func() {
+			defer close(queued)
+			idx.RequestReindex(ctx, r)
+		}()
+		defer func() { cancel(); <-queued }()
+		eventually(t, time.Second, "waiting reindex", func() bool {
+			idx.mu.Lock()
+			defer idx.mu.Unlock()
+			return idx.indexing[r.Name]
+		})
+
+		g.commit(gitDoc, gitSecond)
+		eventually(t, r.ParseInterval()+2*time.Second, "new tip", func() bool { return cloneHolds(t, r, gitSecond) })
+		mustRead(t, idx, "", gitSecond)
+		eventually(t, 5*time.Second, "pruned history", func() bool {
+			_, err := gitCommand(t.Context(), r.gitDirectory(), nil, "cat-file", "-e", blobOf(gitFirst))
+			return err != nil
+		})
+		requireSingleCommit(t, r)
+
+		if err := os.RemoveAll(r.gitDirectory()); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, r.ParseInterval()+2*time.Second, "restored clone", func() bool { return cloneHolds(t, r, gitSecond) })
+		if n := emb.calls.Load(); n != 0 {
+			t.Fatalf("replica without the lock indexed: %d embedding calls", n)
+		}
+	})
 }

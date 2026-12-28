@@ -4,9 +4,9 @@
 and cite the exact section they read.
 
 VedaSila indexes Git repositories and serves them over the Model Context Protocol
-(MCP). Search combines keyword and vector matches. Each result with a pinned
-revision carries the arguments an agent needs to open the supporting passage.
-Your MCP client writes the answer. You can also search and read in a browser.
+(MCP). Search combines keyword and vector matches. Each result with a revision
+carries the arguments an agent needs to open the supporting passage.
+Your MCP client writes the answer. You can also read the documents in a browser.
 
 [Documentation](docs/README.md) · [Quick start](docs/quickstart.md) · [MCP tools](docs/search.md) · [Operations](docs/operations.md)
 
@@ -16,14 +16,14 @@ With Helm 3 and a default Kubernetes StorageClass, install the public chart:
 
 ```sh
 helm upgrade --install vedasila oci://ghcr.io/vibak-mutant/charts/vedasila \
-  --version 0.3.1 --namespace vedasila --create-namespace \
+  --version 0.4.0 --namespace vedasila --create-namespace \
   --wait --timeout 30m
 kubectl -n vedasila port-forward svc/vs-vedasila 8000:8000
 ```
 
 Connect your MCP client to `http://localhost:8000/mcp`. Retrieve the API key
 from the `vs-vedasila-credentials` Secret and configure it as `X-Api-Key`.
-The chart provisions PostgreSQL with pgvector, Ollama, and persistent volumes.
+The chart provisions PostgreSQL with pgvector and Ollama with persistent volumes.
 See the [Helm guide](charts/vedasila/README.md) for external services and upgrades.
 
 ## Try it locally
@@ -64,11 +64,12 @@ A supported answer should say that the bracket must sit flush, both screws
 must be seated and the alignment marks must meet. Compare the citation with
 [docs/index.md → Inspection](examples/demo-repo/docs/index.md#inspection).
 
-To check the same source yourself, open the [local browser](http://127.0.0.1:8000/ui/),
-enter the API key in **Connection**, search for `assembly guide` and select a hit.
-See [browser access](docs/web.md) for credential handling.
+To check the same source yourself, open the [web interface](http://127.0.0.1:8000/ui/),
+sign in with the API key and choose **Assembly guide** in the tree, or search
+for it in the header. The [web interface](docs/web.md) shows tables, highlighted code, admonitions, Mermaid diagrams and pictures, in
+a light or dark theme.
 
-![VedaSila showing the assembly guide and its Git revision](docs/images/section.png)
+![VedaSila showing the assembly guide of the sample handbook](docs/images/web.png)
 
 ## Connect your Git repository
 
@@ -86,6 +87,27 @@ known phrase with `repo` set to `manual`. For private sources, use a
 To keep the demo alongside your source, use the
 [two-repository example](docs/quickstart.md#add-your-own-git-source).
 
+## Serve several clients
+
+One installation can hold the documentation of several clients. A workspace per
+client gives each its own tree and search, from a dedicated repository, a
+directory of a shared one or both. Workspaces separate the work, not the access:
+every reader sees all of them and every editing key can edit all of them. See
+[workspaces](docs/workspaces.md).
+
+## Let agents edit
+
+Editing is off by default. With `MCP_ENABLE_WRITES=true` agents that use the
+shared key or OAuth can create, update and delete files and edit single sections in Git repositories over HTTPS
+or SSH. Each change is a commit that names the caller. An
+update or delete of a file must state the revision the agent read, so it never
+overwrites a newer change. A section edit is applied to the current file and
+keeps changes made to other sections.
+Give the source a [credential with write access](docs/configuration.md#write-access)
+and see [writing to a Git source](docs/sources.md#writing-to-a-git-source).
+Personal access keys do not follow this switch: they edit only for
+[accounts which you list](docs/personal-keys.md#let-chosen-accounts-edit).
+
 ## How it works
 
 ```mermaid
@@ -94,12 +116,13 @@ flowchart LR
     P -->|Sections and headings| I[(PostgreSQL + pgvector)]
     P -->|Document text| E[Embedding service]
     E -->|Document vectors| I
-    A[MCP client or browser] -->|search_documents| S[Hybrid search]
+    A[MCP client] -->|search_documents| S[Hybrid search]
     S <-->|Query and vector| E
     S <-->|Ranked matches| I
     S -->|Section references| A
     A -->|read_section| R[Revision check]
     R -->|Source passage| A
+    G -->|Current files| W[Web interface]
 ```
 
 - **Search by intent and exact terms.** Choose Ollama or TEI and optionally
@@ -109,24 +132,32 @@ flowchart LR
   [search scopes](docs/search.md#search-scopes) per repository. Clients can
   explicitly search research, archives or all collections.
 - **Verify the evidence.** Pass the selected hit's `read_section` object unchanged.
-  [Source adapters](docs/sources.md) differ in how they handle later edits
-  and deletions. A plain Git source can serve a pinned revision from its cache.
+  If the file has changed or was deleted since the search, the read is refused
+  as stale instead of returning different text. VedaSila keeps no Git history.
+  See [source adapters](docs/sources.md).
+- **Know what is not searchable.** Git files over 2 MiB are left out of the
+  index with a warning and a [metric](docs/operations.md#public-sources-and-readiness).
+  The rest of the repository stays searchable.
 
 ## Deployment choices
 
 The local demo binds to loopback. Before sharing an installation, review the
 [access settings](docs/configuration.md#access-boundaries), persist the database
-and Git cache, and check [backup and upgrade procedures](docs/operations.md#backup-and-upgrade).
-GitLab API editing and the Atlas adapter are optional.
+and check [backup and upgrade procedures](docs/operations.md#backup-and-upgrade).
+PostgreSQL is the only state to keep. Git clones are rebuilt from the remotes.
+Editing, [personal access keys](docs/personal-keys.md) and the Atlas adapter are
+optional. A new personal key is made only after Keycloak confirms a live session
+of the same account, without asking for the password again.
 
 For a native deployment, see [build and run](docs/configuration.md#build-and-run).
 For development, see [tests](docs/operations.md#verify) and
 [embedding benchmarks](docs/benchmarks.md).
 
-### Git cache migration
+### Upgrading from 1.0.0
 
-If you are upgrading an installation with a legacy Git cache, follow the
-[cache migration procedure](docs/operations.md#git-cache-migration) before starting new writers.
+The `gitlab` source type, reading earlier revisions and the Git cache volume are
+gone, and the editing tools have a new contract. Follow the
+[upgrade notes](docs/operations.md#upgrading-from-100) before you roll out.
 
 ## License
 

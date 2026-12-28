@@ -55,7 +55,7 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, vectorDim int) error
 				return fmt.Errorf("check vector dimensions: %w", err)
 			}
 			if compatible {
-				return nil
+				return migrateSourceBindings(ctx, tx)
 			}
 		default:
 			return fmt.Errorf("unsupported schema version %d", version)
@@ -63,8 +63,25 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, vectorDim int) error
 		if _, err := tx.Exec(ctx, initial); err != nil {
 			return fmt.Errorf("apply initial schema: %w", err)
 		}
-		return nil
+		return migrateSourceBindings(ctx, tx)
 	})
+}
+
+// migrateSourceBindings adds the table outside the versioned schema, so that
+// earlier releases still start on the database. With the table in place no
+// privilege to create one is needed.
+func migrateSourceBindings(ctx context.Context, tx pgx.Tx) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, "SELECT to_regclass('source_bindings') IS NOT NULL").Scan(&exists); err != nil {
+		return fmt.Errorf("check source bindings schema: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, migrations.SourceBindingsUp); err != nil {
+		return fmt.Errorf("apply source bindings schema: %w", err)
+	}
+	return nil
 }
 
 // CheckAndResetCacheOnModelChange resets every table that holds vectors when
@@ -76,7 +93,7 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, vectorDim int) error
 //
 // Returns true when the reset happened. The caller does not need to trigger
 // anything: with chunks empty, GetTracking returns no paths, so the regular
-// initial index cycle (StartPolling) re-embeds every GitLab file and the
+// initial index cycle (StartPolling) re-embeds every Git file and the
 // whole Atlas model. Until it finishes, search returns nothing and store.Len
 // is 0, so /readyz stays 503.
 //

@@ -6,20 +6,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/vibak-mutant/vedasila/internal/config"
 	"github.com/vibak-mutant/vedasila/internal/embedder"
-	glclient "github.com/vibak-mutant/vedasila/internal/gitlab"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
 	"github.com/vibak-mutant/vedasila/internal/store"
 )
 
 func TestCorpusFilterCurrentDirectory(t *testing.T) {
-	idx := indexer.New(nil, nil, nil, []indexer.RepoConfig{
+	idx := indexer.New(nil, nil, []indexer.RepoConfig{
 		{Name: "manual", Path: "team/docs/", Exclude: []string{"team/docs/private"}},
 		{Name: "root", Path: "."},
 		{Name: "model", SourceType: "atlas_api", Path: "ignored"},
@@ -44,58 +42,28 @@ func TestCorpusFilterCurrentDirectory(t *testing.T) {
 }
 
 // Both files are real. Guessing whether to strip a repeated directory could
-// edit the wrong file even when the GitLab commit precondition succeeds.
+// edit the wrong file even when the commit succeeds.
 func TestSearchToPatchNestedFiles(t *testing.T) {
 	ctx := t.Context()
-	repo := indexer.RepoConfig{Name: "manual", Project: "sample/manual", Branch: "main", Path: "docs"}
+	repo := indexer.RepoConfig{Name: "manual", URL: fixtureURL, Branch: "main", Path: "docs"}
 	files := map[string]string{
 		"docs/x.md":      "# Guide\n\nouter",
 		"docs/docs/x.md": "# Guide\n\ninner",
 	}
-	var mu sync.Mutex
-	var commits []glclient.CommitAction
-	git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/raw"):
-			_, path, _ := strings.Cut(r.URL.Path, "/files/")
-			path = strings.TrimSuffix(path, "/raw")
-			if body, ok := files[path]; ok {
-				w.Header().Set("X-Gitlab-Last-Commit-Id", "version-"+path)
-				fmt.Fprint(w, body)
-				return
-			}
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
-			var payload struct {
-				Actions []glclient.CommitAction `json:"actions"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-				t.Error(err)
-			}
-			commits = append(commits, payload.Actions...)
-			w.WriteHeader(http.StatusCreated)
-			fmt.Fprint(w, `{"id":"updated"}`)
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer git.Close()
+	f := newRepoFixture(t, repo, files)
+	st, idx := f.st, f.idx
 	tei := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, "[[1,0]]")
 	}))
 	defer tei.Close()
-	st := store.NewMemoryStore()
 	for path, body := range files {
 		if err := st.Insert(ctx, repo.Name, []store.Document{{Path: path, Text: body, Vector: []float32{1, 0}, Hash: path}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	gl := glclient.New(git.URL, "fixture")
-	idx := indexer.New(nil, st, gl, []indexer.RepoConfig{repo})
 	searcher := newSearcher(t, st, "")
 	searcher.emb = embedder.New(embedder.Options{BaseURL: tei.URL, Backend: embedder.BackendTEI, MaxDim: 2})
-	s := newMCPServer(config.Config{EnableGitLabWrites: true}, searcher, gl, idx, &reindexer{closing: true})
+	s := newMCPServer(config.Config{EnableWrites: true}, searcher, idx, &reindexer{closing: true})
 	srv := httptest.NewServer(server.NewStreamableHTTPServer(s))
 	defer srv.Close()
 	c, err := connectSmokeMCP(ctx, srv.URL, "fixture", srv.Client())
@@ -135,16 +103,11 @@ func TestSearchToPatchNestedFiles(t *testing.T) {
 		if i == 0 {
 			filename = label
 		}
+		head := f.head()
 		call("patch_section", map[string]any{"repo": hit.Repo, "filename": filename, "heading_path": "# Guide", "op": "append", "content": "added", "commit_message": "Extend guide"})
-		mu.Lock()
-		saved := append([]glclient.CommitAction(nil), commits...)
-		mu.Unlock()
-		if len(saved) != i+1 {
-			t.Fatalf("got %d commits after patch %d", len(saved), i+1)
-		}
-		edit := saved[i]
-		if edit.FilePath != hit.Path || edit.Action != "update" || edit.LastCommitID != "version-"+hit.Path || edit.Content != files[hit.Path]+"\n\nadded" {
-			t.Fatalf("wrong edit: %+v", edit)
+		f.requireFile(hit.Path, files[hit.Path]+"\n\nadded")
+		if changed := f.run(f.remote, "diff", "--name-only", head, "refs/heads/main"); changed != hit.Path {
+			t.Fatalf("patch of %s changed %q", hit.Path, changed)
 		}
 	}
 	if reply.Results[0].Path == reply.Results[1].Path {

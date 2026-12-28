@@ -169,10 +169,12 @@ func confirmSourcePoll(ctx context.Context, config *pgx.ConnConfig, attemptID st
 }
 
 // ReadSourcePoll loads the last confirmation, including a zero state for a
-// configured source that has yet to complete its first successful poll.
+// configured source that has yet to complete its first successful poll. The
+// confirmation of a source which is bound otherwise than pinned is not shown.
 func (s *PgvectorStore) ReadSourcePoll(ctx context.Context, repo string) (SourcePollState, error) {
+	condition, args := s.boundCondition(repo)
 	state, err := scanSourcePoll(s.pool.QueryRow(ctx, `
-		SELECT last_success, last_change, documents FROM source_poll_state WHERE repo = $1`, repo))
+		SELECT last_success, last_change, documents FROM source_poll_state WHERE repo = $1`+condition, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SourcePollState{}, nil
 	}

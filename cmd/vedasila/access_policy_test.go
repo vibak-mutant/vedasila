@@ -32,8 +32,8 @@ func TestMCPAccessProfiles(t *testing.T) {
 		write, maintenance bool
 	}{{"read", false, false}, {"editor", true, false}, {"operator", false, true}, {"all", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.Config{EnableGitLabWrites: tc.write, EnableMaintenance: tc.maintenance}
-			service := newMCPServer(cfg, &fusionSearcher{st: store.NewMemoryStore()}, nil, nil, nil)
+			cfg := config.Config{EnableWrites: tc.write, EnableMaintenance: tc.maintenance}
+			service := newMCPServer(cfg, &fusionSearcher{st: store.NewMemoryStore()}, nil, nil)
 			mux := http.NewServeMux()
 			authn, err := auth.New(t.Context(), auth.Config{LegacyAPIKey: "unit-fixture"})
 			if err != nil {
@@ -70,6 +70,14 @@ func TestMCPAccessProfiles(t *testing.T) {
 				want = append(want, maintenance...)
 			} else {
 				disabled = append(disabled, maintenance...)
+			}
+			for _, tool := range available.Tools {
+				if tool.Name != "update_document" && tool.Name != "delete_document" {
+					continue
+				}
+				if _, old := tool.InputSchema.Properties["expected_last_commit_id"]; old || !slices.Contains(tool.InputSchema.Required, "expected_revision") {
+					t.Errorf("%s: required arguments %v", tool.Name, tool.InputSchema.Required)
+				}
 			}
 			slices.Sort(names)
 			slices.Sort(want)

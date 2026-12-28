@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -13,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/vibak-mutant/vedasila/internal/atlas"
-	"github.com/vibak-mutant/vedasila/internal/gitlab"
+	"github.com/vibak-mutant/vedasila/internal/sourcetree"
 	"github.com/vibak-mutant/vedasila/internal/store"
 )
 
@@ -26,13 +27,13 @@ type fakeFile struct {
 	content string
 }
 
-// fakeTree is an in-memory GitLab: a set of files, optional gate that blocks
-// ListTree, fetch counters and a concurrency probe.
+// fakeTree is an in-memory file source: a set of files, optional gate that
+// blocks the listing, fetch counters and a concurrency probe.
 type fakeTree struct {
 	mu    sync.Mutex
 	files map[string]fakeFile
 
-	gate       chan struct{} // when non-nil, ListTree waits for it to be closed
+	gate       chan struct{} // when non-nil, list waits for it to be closed
 	listCalls  atomic.Int32
 	fetchCalls atomic.Int32
 	fetchDelay time.Duration
@@ -53,13 +54,13 @@ func (f *fakeTree) set(path, sha, content string) {
 	f.mu.Unlock()
 }
 
-// ListTree snapshots the tree first and only then waits on the gate, so a
+// list snapshots the tree first and only then waits on the gate, so a
 // caller blocked on the gate returns the state from before later writes.
-func (f *fakeTree) ListTree(ctx context.Context, _, _, _ string, _ []string, _ []string) ([]gitlab.TreeEntry, error) {
+func (f *fakeTree) list(ctx context.Context, _ RepoConfig) ([]sourcetree.Entry, error) {
 	f.mu.Lock()
-	out := make([]gitlab.TreeEntry, 0, len(f.files))
+	out := make([]sourcetree.Entry, 0, len(f.files))
 	for p, ff := range f.files {
-		out = append(out, gitlab.TreeEntry{ID: ff.sha, Path: p, Name: p})
+		out = append(out, sourcetree.Entry{ID: ff.sha, Path: p, Name: p})
 	}
 	f.mu.Unlock()
 	f.listCalls.Add(1)
@@ -73,10 +74,12 @@ func (f *fakeTree) ListTree(ctx context.Context, _, _, _ string, _ []string, _ [
 	return out, nil
 }
 
+var blobID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
 // Fixtures using opaque version labels model a provider that returns a
 // version with each read. Real Git identifiers must still match the bytes.
-func (f *fakeTree) read(ctx context.Context, r RepoConfig, name, revision string) (Document, error) {
-	data, err := f.GetFileRaw(ctx, r.Project, name, r.Branch)
+func (f *fakeTree) read(_ context.Context, _ RepoConfig, name, revision string) (Document, error) {
+	data, err := f.fetch(name)
 	if err != nil {
 		return Document{}, err
 	}
@@ -88,7 +91,8 @@ func (f *fakeTree) read(ctx context.Context, r RepoConfig, name, revision string
 	}
 	return Document{Content: data, Revision: id}, nil
 }
-func (f *fakeTree) GetFileRaw(_ context.Context, _, filePath, _ string) ([]byte, error) {
+
+func (f *fakeTree) fetch(filePath string) ([]byte, error) {
 	f.fetchCalls.Add(1)
 	n := f.inflight.Add(1)
 	defer f.inflight.Add(-1)
@@ -168,20 +172,39 @@ func (s *faultyStore) ReplaceAtlas(ctx context.Context, repo string, docs []stor
 	return s.VectorStore.ReplaceAtlas(ctx, repo, docs, headings)
 }
 
-func newTestIndexer(st store.VectorStore, tree treeSource, emb docEmbedder, repos ...RepoConfig) *Indexer {
-	return &Indexer{
+// fileProvider is a source of listed files that are read one at a time.
+type fileProvider interface {
+	list(context.Context, RepoConfig) ([]sourcetree.Entry, error)
+	read(context.Context, RepoConfig, string, string) (Document, error)
+}
+
+// memorySourceType names the source that serves the files of a test.
+const memorySourceType = "memory"
+
+func useFiles(idx *Indexer, files fileProvider) {
+	idx.sources[memorySourceType] = sourceDefinition{open: func(*Indexer) sourceAdapter {
+		return fileSource{list: files.list, documentReader: files.read}
+	}}
+}
+
+func newTestIndexer(st store.VectorStore, files fileProvider, emb docEmbedder, repos ...RepoConfig) *Indexer {
+	idx := &Indexer{
 		embedder:     emb,
 		store:        st,
-		gitlab:       tree,
+		sources:      sourceRegistry(),
 		repos:        repos,
 		indexing:     make(map[string]bool),
 		dirty:        make(map[string]bool),
 		atlasClients: map[string]*atlas.Client{},
 		atlasCache:   make(map[string]atlasDocCache),
 	}
+	if files != nil {
+		useFiles(idx, files)
+	}
+	return idx
 }
 
-var testRepo = RepoConfig{Name: "r", Project: "g/r", Branch: "main"}
+var testRepo = RepoConfig{Name: "r", SourceType: memorySourceType, Branch: "main"}
 
 // varied returns n distinct lines; identical chunks would be collapsed by the
 // (repo, path, hash, content hash) uniqueness key.
@@ -217,7 +240,7 @@ func trackingOf(t *testing.T, st store.VectorStore, repo string) map[string]stri
 }
 
 // ---------------------------------------------------------------------------
-// GitLab flow
+// File source flow
 // ---------------------------------------------------------------------------
 
 func TestIncrementalIndexAndSwap(t *testing.T) {

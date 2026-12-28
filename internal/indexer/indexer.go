@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,11 +21,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/errgroup"
-	"gopkg.in/yaml.v3"
 
 	"github.com/vibak-mutant/vedasila/internal/atlas"
 	"github.com/vibak-mutant/vedasila/internal/embedder"
-	"github.com/vibak-mutant/vedasila/internal/gitlab"
 	"github.com/vibak-mutant/vedasila/internal/markdown"
 	"github.com/vibak-mutant/vedasila/internal/metrics"
 	"github.com/vibak-mutant/vedasila/internal/sectionmeta"
@@ -37,7 +36,7 @@ const (
 	chunkOverlap     = 400  // ~100 tokens overlap
 	batchSize        = 16   // smaller batches for large embedding models (qwen3-8b)
 	embedConcurrency = 3    // parallel chunk embedding workers per repository
-	fetchConcurrency = 5    // parallel GitLab file fetches per repo
+	fetchConcurrency = 5    // parallel file reads per repo
 
 	// chunkQueueSize bounds the chunks parsed but not yet batched for
 	// embedding. Together with fetchConcurrency it caps how much of a repo
@@ -51,12 +50,6 @@ const (
 // A variable so tests can shorten it.
 var peerLockRetryInterval = 2 * time.Second
 
-// treeSource is the GitLab API surface the indexer uses (*gitlab.Client).
-type treeSource interface {
-	ListTree(ctx context.Context, project, ref, basePath string, extensions []string, excludeDirs []string) ([]sourcetree.Entry, error)
-	read(context.Context, RepoConfig, string, string) (Document, error)
-}
-
 // docEmbedder is the embedding API surface the indexer uses (*embedder.Embedder).
 type docEmbedder interface {
 	EmbedDocs(ctx context.Context, texts []string) ([][]float32, error)
@@ -66,22 +59,32 @@ type docEmbedder interface {
 type RepoConfig struct {
 	CorpusRoots *store.CorpusRoots `json:"corpus_roots,omitempty"`
 	Name        string             `json:"name"`
-	Project     string             `json:"project"`
 	Branch      string             `json:"branch"`
 	Path        string             `json:"path"`
 	Extensions  []string           `json:"extensions"`
 	Exclude     []string           `json:"exclude"`
 	Interval    string             `json:"interval"`
-	// URL is the remote for the universal Git source.
+	// URL is the remote for the Git source.
 	URL string `json:"url,omitempty"`
-	// SourceType selects gitlab (default), git, or atlas_api.
+	// SourceType selects git (default) or atlas_api.
 	SourceType string `json:"source_type,omitempty"`
 	// APIURL is the base URL for HTTP API sources (e.g. "https://catalog.example.org").
 	APIURL string `json:"api_url,omitempty"`
 	// APIKeyEnv is the env var name holding the API key (e.g. "ATLAS_API_KEY").
 	APIKeyEnv string `json:"api_key_env,omitempty"`
-	// Preserve the configured spelling for existing bare repositories.
-	gitCacheExclusions []string
+	// RemoteID names the Git repository independently of its address, so that
+	// two addresses of one repository are recognized and a moved one is kept.
+	RemoteID string `json:"remote_id,omitempty"`
+	// ClientRoot is the directory of the client in the repository. Nothing
+	// outside it is read or written. Empty is the whole repository.
+	ClientRoot string `json:"client_root,omitempty"`
+	// The Workspace of the source, set from WORKSPACES_CONFIG. An empty ID is
+	// an installation without Workspaces. Orders start at zero, and the first
+	// source of a Workspace is its main one.
+	WorkspaceID    string `json:"-"`
+	WorkspaceName  string `json:"-"`
+	WorkspaceOrder int    `json:"-"`
+	SourceOrder    int    `json:"-"`
 }
 
 // IsAtlas returns true if this source is an Atlas API source.
@@ -112,7 +115,7 @@ type Result struct {
 	// holder. Callers may use this as a typed sentinel instead of
 	// string-matching Message.
 	Locked bool `json:"locked,omitempty"`
-	// Err is the cause when the run failed as a whole (GitLab tree listing,
+	// Err is the cause when the run failed as a whole (file listing,
 	// tracking read, Atlas fetch, repo lock, embedding/insert failures).
 	// nil for successful, up-to-date and locked results; Message carries the
 	// same information as text.
@@ -322,11 +325,10 @@ type atlasDocCache struct {
 	fetchedAt   time.Time
 }
 
-// Indexer handles repository indexing via GitLab API and Atlas API.
+// Indexer handles repository indexing from Git and the Atlas API.
 type Indexer struct {
 	embedder     docEmbedder
 	store        store.VectorStore
-	gitlab       treeSource
 	sources      map[string]sourceDefinition
 	repos        []RepoConfig
 	mu           sync.Mutex               // guards indexing and dirty
@@ -336,6 +338,10 @@ type Indexer struct {
 	// Protected by mu. Published maps are immutable and process-local.
 	publicFiles map[string]publicConfirmation
 
+	claimed sync.Map // repo -> this process has bound the source to its Workspace
+	reading sync.Map // repo -> a pass of this process may be reading its files
+	passed  sync.Map // repo -> a first pass has ended, here or earlier
+
 	atlasMu    sync.Mutex
 	atlasCache map[string]atlasDocCache // repo name -> last rendered document set
 
@@ -343,10 +349,13 @@ type Indexer struct {
 	// to each chunk and heading before embedding and FTS. Default off (New
 	// sets false); main sets it from CONTEXTUAL_ENRICHMENT.
 	ContextualEnrichment bool
+
+	// CommitAuthor signs the commits of Git writes.
+	CommitAuthor Signature
 }
 
 // New creates a new Indexer.
-func New(emb *embedder.Embedder, st store.VectorStore, gl *gitlab.Client, repos []RepoConfig) *Indexer {
+func New(emb *embedder.Embedder, st store.VectorStore, repos []RepoConfig) *Indexer {
 	// Pre-create Atlas clients for atlas_api sources.
 	ac := make(map[string]*atlas.Client)
 	for _, r := range repos {
@@ -368,13 +377,11 @@ func New(emb *embedder.Embedder, st store.VectorStore, gl *gitlab.Client, repos 
 		atlasClients: ac,
 		atlasCache:   make(map[string]atlasDocCache),
 	}
-	// Keep the interface fields nil (not typed-nil) when no client is given.
+	// Keep the interface field nil (not typed-nil) when no embedder is given.
 	if emb != nil {
 		idx.embedder = emb
 	}
-	if gl != nil {
-		idx.gitlab = gitLabClient{gl}
-	}
+	idx.pinSources()
 	return idx
 }
 
@@ -498,7 +505,7 @@ func (idx *Indexer) acquire(repo string, queue bool) bool {
 }
 
 // clearDirty drops the pending-request mark: called at the start of every
-// run, whose fresh GitLab/Atlas snapshot covers every request made before it.
+// run, whose fresh source snapshot covers every request made before it.
 func (idx *Indexer) clearDirty(repo string) {
 	idx.mu.Lock()
 	delete(idx.dirty, repo)
@@ -529,7 +536,7 @@ func (idx *Indexer) IndexRepo(ctx context.Context, repo RepoConfig, force bool) 
 }
 
 // RequestReindex asks for an incremental run of repo after a change was
-// written to its source (e.g. a GitLab commit made by an MCP tool), so the
+// written to its source (e.g. a commit made by an MCP tool), so the
 // change is indexed soon even when a run is already going on:
 //   - repo idle in this process: runs like IndexRepo(ctx, repo, false) and
 //     returns its result. If another instance holds the cross-process lock,
@@ -584,21 +591,34 @@ func (idx *Indexer) runOnce(ctx context.Context, repo RepoConfig, force, waitFor
 		return res
 	}
 	defer lock.release()
+	// From here the pass reads files of the tip it lists.
+	idx.reading.Store(repo.Name, true)
+	defer idx.reading.Delete(repo.Name)
 	idx.mu.Lock()
 	last, public := idx.publicFiles[repo.Name]
 	idx.mu.Unlock()
 	// The first successful pass under this configuration must build and
 	// verify all public rows. Later polls keep serving the verified versions
-	// until the replacement is ready; partial failures revoke availability.
+	// until the replacement is ready; partial failures revoke availability
+	// for anonymous search, but not readiness.
 	force = force || public && last.files == nil
 
 	source, sourceErr := idx.sourceFor(repo)
+	if sourceErr == nil {
+		sourceErr = idx.bindSource(ctx, repo)
+	}
 	if sourceErr != nil {
 		res = Result{Repo: repo.Name, Message: sourceErr.Error(), Err: sourceErr}
 	} else {
 		res = source.sync(ctx, idx, repo, force)
+		if res.Err == nil && ctx.Err() == nil {
+			idx.confirmSource(ctx, repo)
+		}
 	}
 	idx.observeSourcePoll(ctx, repo.Name, start, &res, lock.record)
+	if ctx.Err() == nil {
+		idx.passed.Store(repo.Name, true)
+	}
 	if public {
 		last.available = ctx.Err() == nil && res.Err == nil && res.publicFiles != nil
 		if last.available {
@@ -719,15 +739,6 @@ func (idx *Indexer) syncFiles(ctx context.Context, repo RepoConfig, source fileS
 		return Result{Message: "failed to check section metadata", Repo: repo.Name, Err: err}
 	}
 
-	if source.cache != nil {
-		if err := source.cache.finish(ctx, repo, tracking); err != nil {
-			return Result{Repo: repo.Name, Message: "Git cache recovery failed", Err: err}
-		}
-		if err := source.cache.stage(ctx, repo, entries); err != nil {
-			return Result{Repo: repo.Name, Message: "Git cache preparation failed", Err: err}
-		}
-	}
-
 	// Detect deleted files.
 	var deleted []string
 	for path := range tracking {
@@ -799,20 +810,6 @@ func (idx *Indexer) syncFiles(ctx context.Context, repo RepoConfig, source fileS
 			messages = append(messages, err.Error())
 		}
 	}
-	if source.cache != nil {
-		published := tracking
-		var err error
-		if len(changed) > 0 || removed > 0 {
-			published, err = idx.store.GetTracking(ctx, repo.Name)
-		}
-		if err == nil {
-			err = source.cache.finish(ctx, repo, published)
-		}
-		if err != nil {
-			res.Err = errors.Join(res.Err, err)
-			messages = append(messages, "Git revision cache publication failed")
-		}
-	}
 	if len(messages) == 0 {
 		messages = append(messages, "Already up to date")
 	}
@@ -833,6 +830,7 @@ func (idx *Indexer) syncFiles(ctx context.Context, repo RepoConfig, source fileS
 func (idx *Indexer) indexEntries(ctx context.Context, repo RepoConfig, source fileSource, entries []sourcetree.Entry, message string) Result {
 	gen := newGeneration()
 	states := make([]*store.GitGeneration, len(entries))
+	errs := make([]error, len(entries))
 	failedPaths := &sync.Map{}
 	var batchNum atomic.Int64
 
@@ -871,19 +869,23 @@ func (idx *Indexer) indexEntries(ctx context.Context, repo RepoConfig, source fi
 	g.SetLimit(fetchConcurrency)
 	for i, e := range entries {
 		g.Go(func() error {
-			states[i] = idx.fetchAndParse(ctx, repo, source, e, gen, chunkCh, failedPaths)
+			states[i], errs[i] = idx.fetchAndParse(ctx, repo, source, e, gen, chunkCh, failedPaths)
 			return nil
 		})
 	}
-	_ = g.Wait() // goroutines never return errors; outcomes are in states
+	_ = g.Wait() // goroutines never return errors; outcomes are in states and errs
 	close(chunkCh)
 	<-batcherDone
 	workers.Wait()
 
-	var processed, emptyFiles, failedCount, totalPublished int
+	var processed, emptyFiles, oversized, failedCount, totalPublished int
 	var fileNames []string
-	for _, st := range states {
-		if st == nil {
+	for i, st := range states {
+		if errors.Is(errs[i], sourcetree.ErrFileTooLarge) && ctx.Err() == nil && idx.dropOversized(ctx, repo.Name, entries[i].Path) {
+			oversized++
+			continue
+		}
+		if errs[i] != nil {
 			failedCount++
 			continue
 		}
@@ -926,6 +928,9 @@ func (idx *Indexer) indexEntries(ctx context.Context, repo RepoConfig, source fi
 	if emptyFiles > 0 && len(fileNames) == 0 && failedCount == 0 {
 		res.Message = message + ": no chunks produced"
 	}
+	if oversized > 0 {
+		res.Message += fmt.Sprintf(". Skipped %d file(s) over the size limit", oversized)
+	}
 	if failedCount > 0 {
 		res.Err = fmt.Errorf("%d file(s) failed to index", failedCount)
 		res.Message = res.Err.Error()
@@ -933,16 +938,32 @@ func (idx *Indexer) indexEntries(ctx context.Context, repo RepoConfig, source fi
 	return res
 }
 
+// dropOversized removes what an earlier, smaller version of the file left in
+// the index. The path stays untracked, so every poll checks its size again.
+func (idx *Indexer) dropOversized(ctx context.Context, repo, path string) bool {
+	if err := idx.store.Delete(ctx, repo, path); err != nil {
+		observeHeadingPublicationFailure(repo, err)
+		slog.Error("failed to remove oversized file from the index", "repo", repo, "path", path, "error", safeFailureReason(err))
+		return false
+	}
+	metrics.SourceOversizedFiles.WithLabelValues(repo).Inc()
+	slog.Warn("file over the size limit not indexed", "repo", repo, "path", path, "limit_bytes", sourcetree.MaxFileSize)
+	return true
+}
+
 // fetchAndParse downloads one file, parses it into chunks and sends them to
-// out. Returns nil when the fetch failed (file left untouched this run).
-func (idx *Indexer) fetchAndParse(ctx context.Context, repo RepoConfig, source fileSource, e sourcetree.Entry, gen string, out chan<- chunk, failedPaths *sync.Map) *store.GitGeneration {
-	if ctx.Err() != nil {
-		return nil
+// out. After an error the published file stays as it is, unless the error is
+// ErrFileTooLarge: indexEntries then removes it.
+func (idx *Indexer) fetchAndParse(ctx context.Context, repo RepoConfig, source fileSource, e sourcetree.Entry, gen string, out chan<- chunk, failedPaths *sync.Map) (*store.GitGeneration, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	content, err := source.readTreeEntry(ctx, repo, e)
 	if err != nil {
-		slog.Warn("failed to fetch file", "repo", repo.Name, "path", e.Path, "error", safeFailureReason(err))
-		return nil
+		if !errors.Is(err, sourcetree.ErrFileTooLarge) {
+			slog.Warn("failed to fetch file", "repo", repo.Name, "path", e.Path, "error", safeFailureReason(err))
+		}
+		return nil, err
 	}
 
 	st := &store.GitGeneration{Path: e.Path, Hash: store.GenerationHash(e.ID, gen)}
@@ -951,13 +972,13 @@ func (idx *Indexer) fetchAndParse(ctx context.Context, repo RepoConfig, source f
 	}
 	if !utf8.Valid(content) {
 		slog.Debug("non-UTF8 file, indexing as empty", "repo", repo.Name, "path", e.Path)
-		return st
+		return st, nil
 	}
 	text := string(content)
 	if st.ParserVersion > 0 {
 		st.Headings, err = buildHeadingRows(repo.Name, e.Path, text)
 		if err != nil {
-			return nil
+			return nil, err
 		}
 	}
 	chunks := parseFile(e.Path, text, idx.ContextualEnrichment)
@@ -976,10 +997,10 @@ func (idx *Indexer) fetchAndParse(ctx context.Context, repo RepoConfig, source f
 		case <-ctx.Done():
 			// Part of the file never reaches the embedder: do not swap it in.
 			failedPaths.Store(e.Path, struct{}{})
-			return st
+			return st, nil
 		}
 	}
-	return st
+	return st, nil
 }
 
 // embedAndStage embeds one batch and stages it. Any failure marks every
@@ -1137,15 +1158,21 @@ func chunksForSections(path, filename, content, hash string, fileCtx DocContext,
 	return chunks
 }
 
-// HasSourceChunk verifies an indexed code/configuration passage against the
-// source bytes using the same formatting and boundaries as the indexer.
-func HasSourceChunk(path, content, passage string) bool {
-	for _, c := range parseFile(path, content, false) {
-		if c.text == passage {
-			return true
-		}
+// SourcePassages returns the passages which indexing cuts from a file, with
+// the same formatting and boundaries.
+func SourcePassages(path, content string) []string {
+	chunks := parseFile(path, content, false)
+	passages := make([]string, len(chunks))
+	for i, c := range chunks {
+		passages[i] = c.text
 	}
-	return false
+	return passages
+}
+
+// HasSourceChunk verifies an indexed code/configuration passage against the
+// source bytes.
+func HasSourceChunk(path, content, passage string) bool {
+	return slices.Contains(SourcePassages(path, content), passage)
 }
 
 // splitByHeadings splits markdown text on ## and ### headings.
@@ -1426,61 +1453,6 @@ func preprocessYAML(path string, content string) string {
 	return strings.Join(descriptions, "\n") + "\n---\n" + content
 }
 
-// unmarshalYAMLStringy unmarshals YAML into map[string]interface{} with all
-// scalar values preserved as strings. This avoids YAML 1.1 quirks where
-// values like "12e34" are interpreted as floats (scientific notation).
-func unmarshalYAMLStringy(data []byte) (map[string]interface{}, error) {
-	var node yaml.Node
-	if err := yaml.Unmarshal(data, &node); err != nil {
-		return nil, err
-	}
-	if node.Kind != yaml.DocumentNode || len(node.Content) == 0 {
-		return nil, fmt.Errorf("not a YAML document")
-	}
-	result := nodeToMap(node.Content[0])
-	if result == nil {
-		return nil, fmt.Errorf("not a YAML mapping")
-	}
-	return result, nil
-}
-
-// nodeToMap converts a yaml.Node mapping into map[string]interface{}.
-func nodeToMap(n *yaml.Node) map[string]interface{} {
-	if n.Kind != yaml.MappingNode {
-		return nil
-	}
-	m := make(map[string]interface{}, len(n.Content)/2)
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		key := n.Content[i].Value
-		val := nodeToInterface(n.Content[i+1])
-		m[key] = val
-	}
-	return m
-}
-
-// nodeToInterface converts a yaml.Node to a Go value, keeping scalars as strings.
-func nodeToInterface(n *yaml.Node) interface{} {
-	switch n.Kind {
-	case yaml.MappingNode:
-		return nodeToMap(n)
-	case yaml.SequenceNode:
-		s := make([]interface{}, len(n.Content))
-		for i, child := range n.Content {
-			s[i] = nodeToInterface(child)
-		}
-		return s
-	case yaml.ScalarNode:
-		return n.Value
-	case yaml.AliasNode:
-		if n.Alias != nil {
-			return nodeToInterface(n.Alias)
-		}
-		return n.Value
-	default:
-		return n.Value
-	}
-}
-
 // describeK8sDoc generates a text description for a single K8s YAML document.
 // Returns empty string if the document is not a K8s manifest.
 func describeK8sDoc(doc string) string {
@@ -1696,8 +1668,8 @@ func describeHelmRelease(name, namespace string, m map[string]interface{}) strin
 	if values, ok := spec["values"].(map[string]interface{}); ok && len(values) > 0 {
 		var flat []string
 		flattenMap("", values, &flat)
-		if len(flat) > 20 {
-			flat = flat[:20]
+		if len(flat) > maxFlatValues {
+			flat = flat[:maxFlatValues]
 			flat = append(flat, "...")
 		}
 		fmt.Fprintf(&b, "\nValues: %s.", strings.Join(flat, ", "))
@@ -1850,25 +1822,53 @@ func containsSensitive(key string) bool {
 	return false
 }
 
+const (
+	// maxFlatValues is how many values of flattenMap a description shows.
+	maxFlatValues = 20
+	// maxFlatKey bounds the path of one value in bytes: it repeats the keys of
+	// all maps above it.
+	maxFlatKey = 512
+)
+
+// cutKey bounds the path of a value.
+func cutKey(key string) string {
+	if len(key) <= maxFlatKey {
+		return key
+	}
+	end := maxFlatKey
+	for end > 0 && !utf8.RuneStart(key[end]) {
+		end--
+	}
+	return key[:end] + "…"
+}
+
 // flattenMap flattens a nested map into dot-notation key=value pairs for the
 // generated YAML description; list items become key[i]. Keys are sorted for
 // deterministic output. Redacted with "***": values whose key matches a
 // sensitive pattern, and the "value" of a {name: ..., value: ...} item whose
 // name matches one (the env: [{name: DB_PASSWORD, value: ...}] shape). This
 // only keeps secrets out of the description — the raw YAML is indexed as is
-// (see preprocessYAML).
+// (see preprocessYAML). It stops after one value more than a description shows.
 func flattenMap(prefix string, m map[string]interface{}, out *[]string) {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	sensitiveName := containsSensitive(strVal(m, "name"))
+	// A name which is no text is not formatted to be searched, which would
+	// repeat all below it at every level: its "value" is redacted.
+	value, named := m["name"]
+	name, isText := value.(string)
+	sensitiveName := named && (!isText || containsSensitive(name))
 	for _, k := range keys {
+		if len(*out) > maxFlatValues {
+			return
+		}
 		key := k
 		if prefix != "" {
 			key = prefix + "." + k
 		}
+		key = cutKey(key)
 		if containsSensitive(k) || (k == "value" && sensitiveName) {
 			*out = append(*out, key+"=***")
 			continue
@@ -1884,7 +1884,10 @@ func flattenValue(key string, v interface{}, out *[]string) {
 		flattenMap(key, val, out)
 	case []interface{}:
 		for i, item := range val {
-			flattenValue(fmt.Sprintf("%s[%d]", key, i), item, out)
+			if len(*out) > maxFlatValues {
+				return
+			}
+			flattenValue(cutKey(fmt.Sprintf("%s[%d]", key, i)), item, out)
 		}
 	default:
 		*out = append(*out, fmt.Sprintf("%s=%v", key, val))
@@ -1935,16 +1938,19 @@ func (idx *Indexer) StartPolling(ctx context.Context, ready *atomic.Bool) (wait 
 	wg.Go(func() { idx.runSourceMetricsUpdater(ctx) })
 
 	// Check store once before spawning goroutines to avoid N redundant queries.
-	n, err := idx.store.Len(ctx)
+	searchable, err := idx.store.HasSearchableRows(ctx)
 	switch {
 	case err != nil:
-		slog.Warn("store len failed, readiness waits for the first successful index", "error", err)
-	case n > 0:
+		slog.Warn("index check failed, readiness waits for the first successful index", "error", err)
+	case searchable:
 		ready.Store(true)
-		slog.Info("existing search index available", "chunks", n)
+		slog.Info("existing search index available")
 	}
 
 	for _, repo := range idx.repos {
+		if repo.IsGit() {
+			wg.Go(func() { idx.keepGitClone(ctx, repo) })
+		}
 		wg.Add(1)
 		go func(r RepoConfig) {
 			defer wg.Done()
@@ -1988,8 +1994,8 @@ func (idx *Indexer) UpdateReadiness(ctx context.Context, ready *atomic.Bool, res
 	if ready.Load() || result.Locked || (result.Err != nil && result.TotalChunks == 0) {
 		return
 	}
-	count, err := idx.store.Len(ctx)
-	if err == nil && count > 0 && ready.CompareAndSwap(false, true) {
+	searchable, err := idx.store.HasSearchableRows(ctx)
+	if err == nil && searchable && ready.CompareAndSwap(false, true) {
 		slog.Info("search index available", "repo", result.Repo)
 	}
 }
@@ -1999,7 +2005,7 @@ func (idx *Indexer) UpdateReadiness(ctx context.Context, ready *atomic.Bool, res
 func (idx *Indexer) pollRepo(ctx context.Context, repo RepoConfig, ready *atomic.Bool) Result {
 	for {
 		result := idx.IndexRepo(ctx, repo, false)
-		if !result.Locked || ready.Load() && !repo.UsesSnapshot() && !idx.publicVerificationPending(repo) {
+		if !result.Locked || ready.Load() && !repo.UsesSnapshot() && !idx.publicVerificationPending(repo) && !idx.claimPending(repo) {
 			return result
 		}
 		timer := time.NewTimer(peerLockRetryInterval)
@@ -2013,10 +2019,10 @@ func (idx *Indexer) pollRepo(ctx context.Context, repo RepoConfig, ready *atomic
 }
 
 // BackfillHeadings is the startup repair for legacy Atlas deployments.
-// GitLab files are repaired by the regular, version-aware polling path.
+// Git files are repaired by the regular, version-aware polling path.
 func (idx *Indexer) BackfillHeadings(ctx context.Context, repo RepoConfig) error {
 	if !repo.IsAtlas() {
-		return errors.New("GitLab heading refresh runs during polling")
+		return errors.New("Git heading refresh runs during polling")
 	}
 	// The PostgreSQL repo lock also serializes this migration with a
 	// concurrent poll in the same process. MemoryStore has no headings.
@@ -2025,6 +2031,9 @@ func (idx *Indexer) BackfillHeadings(ctx context.Context, repo RepoConfig) error
 		return result.Err
 	}
 	defer lock.release()
+	if err := idx.bindSource(ctx, repo); err != nil {
+		return err
+	}
 	n, _, err := idx.store.CountHeadings(ctx, repo.Name)
 	if err != nil {
 		return atlasFailure(repo.Name, "count headings", err).Err
@@ -2270,6 +2279,8 @@ func safeFailureReason(err error) string {
 		return "SQLSTATE " + pgErr.Code
 	case errors.Is(err, store.ErrEmbeddingModelChanged):
 		return "embedding model changed"
+	case errors.Is(err, errGitPathAbsent):
+		return "configured path not in the branch"
 	case errors.As(err, &netErr):
 		return "network error"
 	default:

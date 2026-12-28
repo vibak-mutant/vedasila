@@ -1,0 +1,16 @@
+# External PostgreSQL and embedding services. The named Secret holds MCP_API_KEY
+# and DATABASE_URL, or add postgresql.externalUrl and PGPASSWORD instead.
+existingSecret: knowledge-credentials
+postgresql:
+  enabled: false
+ollama:
+  enabled: false
+embedding:
+  url: http://ollama.models.svc:11434
+repositories:
+  - name: handbook
+    source_type: git
+    url: https://git.example.org/team/handbook.git
+    branch: main
+    path: docs
+    extensions: [".md"]

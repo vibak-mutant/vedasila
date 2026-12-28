@@ -356,12 +356,12 @@ func checkSmokeResult(body string, structured any, canary smokeCanary) error {
 	return errors.New("expected search result missing")
 }
 
-var smokeCommitHeader = regexp.MustCompile("^ [|] last_commit_id: `([0-9a-f]{40}|[0-9a-f]{64})`$")
+var smokeRevisionHeader = regexp.MustCompile("^ [|] revision: `([0-9a-f]{40}|[0-9a-f]{64})`$")
 
 func checkSmokeDocument(body, filename string) error {
 	header, content, ok := strings.Cut(body, "\n---\n")
 	suffix, exactFile := strings.CutPrefix(header, "File: **"+filename+"**")
-	if !ok || !exactFile || strings.TrimSpace(content) == "" || (suffix != "" && !smokeCommitHeader.MatchString(suffix)) {
+	if !ok || !exactFile || strings.TrimSpace(content) == "" || (suffix != "" && !smokeRevisionHeader.MatchString(suffix)) {
 		return errors.New("unexpected document")
 	}
 	return nil

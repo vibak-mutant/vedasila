@@ -225,9 +225,14 @@ func (f *fusionSearcher) searchWithIntent(ctx context.Context, query string, vec
 	}
 	stats.Chunks = len(chunks)
 
+	// A caller who dropped the search, such as a reader who types on, says
+	// nothing about the health of a ranking leg.
+	dropped := errors.Is(ctx.Err(), context.Canceled)
 	if headErr != nil {
-		slog.Warn("fusion: heading search failed, continuing without it", "reason", lookupFailure(headErr))
-		metrics.FusionLegFailures.WithLabelValues("headings").Inc()
+		if !dropped {
+			slog.Warn("fusion: heading search failed, continuing without it", "reason", lookupFailure(headErr))
+			metrics.FusionLegFailures.WithLabelValues("headings").Inc()
+		}
 		headings = nil
 	}
 	stats.HeadingsOK = headErr == nil
@@ -303,13 +308,16 @@ func (f *fusionSearcher) searchWithIntent(ctx context.Context, query string, vec
 	rankStarted := time.Now()
 	ranked, backend, rankErr := f.rr.RankWithGuard(ctx, query, texts, maySend)
 	revoked := errors.Is(rankErr, reranker.ErrCandidateRevoked)
-	if !revoked {
+	dropped = errors.Is(ctx.Err(), context.Canceled)
+	if !revoked && !dropped {
 		stats.RerankBackend = backend
 		metrics.FusionRerankBackend.WithLabelValues(backend).Inc()
 	}
 	switch {
 	case revoked:
 		stats.RerankSkipped = "candidate verification changed"
+	case dropped && rankErr != nil:
+		stats.RerankSkipped = "search dropped"
 	case rankErr != nil || backend == reranker.BackendNone:
 		slog.Warn("fusion: rerank failed, continuing without it", "reason", lookupFailure(rankErr), "backend", backend)
 		metrics.FusionLegFailures.WithLabelValues("rerank").Inc()

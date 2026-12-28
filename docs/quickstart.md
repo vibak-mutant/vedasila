@@ -2,8 +2,8 @@
 
 Use a trusted checkout, Docker with the Compose v2 plugin or newer, and a free
 loopback port (default 8000). Allow space for the container images,
-embedding model, PostgreSQL and Git cache. The first run needs internet access
-for downloads. No GPU, external Git account, GitLab token, reranker or Atlas
+embedding model and PostgreSQL. The first run needs internet access
+for downloads. No GPU, external Git account, access token, reranker or Atlas
 server is required for the demo. Only the application port is published.
 
 ## Start the CPU stack
@@ -20,8 +20,8 @@ The demo requires no local image builds.
 
 | Service | Image |
 | --- | --- |
-| Engine | `ghcr.io/vibak-mutant/vedasila:1.0.0` |
-| Sample Git server | `ghcr.io/vibak-mutant/vedasila-demo:1.0.0` |
+| Engine | `ghcr.io/vibak-mutant/vedasila:1.1.0` |
+| Sample Git server | `ghcr.io/vibak-mutant/vedasila-demo:1.1.0` |
 
 The sample server serves three Markdown documents from a temporary
 read-only HTTPS Git remote. Its certificate is trusted only
@@ -60,7 +60,8 @@ export VEDASILA_KEY="$(docker compose exec -T vedasila cat /run/api/key)"
 Configure a Streamable HTTP MCP server at `http://127.0.0.1:8000/mcp` and map
 its `X-Api-Key` header to the value of `VEDASILA_KEY` using your client's
 secret settings. Keep the key out of chat, version control and logs.
-The [web interface](web.md) is at `http://127.0.0.1:8000/ui/` and uses the same key.
+The [web interface](web.md) is at `http://127.0.0.1:8000/ui/` and signs you in
+with the same key.
 
 Ask the client to call `search_documents` with
 `{"query":"assembly guide","repo":"handbook","k":3}`. Find `docs/index.md`,
@@ -102,7 +103,7 @@ files on CPU. Allow extra time to pull images on a new host.
 
 Use `docker compose down` to stop the stack and `docker compose up -d` to start
 it again. Keep the same Compose project name. Named volumes retain the model,
-Git cache, database and credentials. Deleting volumes can permanently lose
-historical revisions and credentials. This profile is intended for a local
+database and credentials. The Git clone lives in the container and is rebuilt
+from the remote. Deleting volumes can permanently lose credentials. This profile is intended for a local
 workstation. Use managed secrets, restricted network access, pinned images and
 a dedicated database role before adapting it for a shared deployment.

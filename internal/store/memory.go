@@ -267,6 +267,11 @@ func (s *MemoryStore) Clear(_ context.Context) error {
 	return nil
 }
 
+func (s *MemoryStore) HasSearchableRows(ctx context.Context) (bool, error) {
+	n, err := s.Len(ctx)
+	return n > 0, err
+}
+
 func (s *MemoryStore) Len(_ context.Context) (int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

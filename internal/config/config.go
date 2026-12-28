@@ -6,38 +6,59 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/vibak-mutant/vedasila/internal/indexer"
+	"github.com/vibak-mutant/vedasila/internal/personalkey"
+	"github.com/vibak-mutant/vedasila/internal/webui"
 )
 
 type Config struct {
-	EmbedderBackend    string // "ollama" (default) or "tei"
-	OllamaURL          string
-	OllamaModel        string
-	OllamaSearchURL    string // dedicated Ollama for search (optional)
-	OllamaAPIKey       string // optional bearer token for the Ollama endpoint
-	EmbeddingDim       int    // max embedding dimensions (0 = use model's native dim)
-	EmbedQueryPrefix   string // prepended before search query (e5: "query: ")
-	EmbedDocPrefix     string // prepended before each document chunk (e5: "passage: ")
-	APIKey             string
-	Host               string
-	Port               int
-	InternalPort       int
-	BaseURL            string
-	WebSearchOrigin    string
-	PublicSearchRepos  []string
-	EnableGitLabWrites bool
-	EnableMaintenance  bool
+	EmbedderBackend   string // "ollama" (default) or "tei"
+	OllamaURL         string
+	OllamaModel       string
+	OllamaSearchURL   string // dedicated Ollama for search (optional)
+	OllamaAPIKey      string // optional bearer token for the Ollama endpoint
+	EmbeddingDim      int    // max embedding dimensions (0 = use model's native dim)
+	EmbedQueryPrefix  string // prepended before search query (e5: "query: ")
+	EmbedDocPrefix    string // prepended before each document chunk (e5: "passage: ")
+	APIKey            string
+	Host              string
+	Port              int
+	InternalPort      int
+	BaseURL           string
+	WebSearchOrigin   string
+	PublicSearchRepos []string
+	EnableWrites      bool
+	CommitAuthorName  string // author and committer of Git writes
+	CommitAuthorEmail string
+	EnableMaintenance bool
+	Web               bool           // read-only web interface below /ui/
+	WebSessionKey     string         // encrypts its session cookie; empty generates one per process
+	WebSessionTTL     time.Duration  // lifetime of a sign-in
+	WebTrustedProxies []netip.Prefix // proxies whose X-Forwarded-For names the client
+	// Sign-in to the web interface through the provider of OAuthIssuer. Without a
+	// client ID it is not offered.
+	WebOIDCClientID     string
+	WebOIDCClientSecret string
+	WebOIDCRedirectURL  string
+	WebOIDCGroup        string // only its members sign in; empty admits every accepted token
+	// PersonalKeys lets readers make keys for their MCP clients. The directory
+	// checks the account behind a key. It is set only with them.
+	PersonalKeys          bool
+	PersonalKeysDirectory personalkey.KeycloakOptions
+	// PersonalKeyEditors are the subjects of OAuthIssuer whose personal keys may
+	// edit documents, also without EnableWrites. Empty permits nobody.
+	PersonalKeyEditors []string
 	DatabaseURL        string
 	OllamaHeadless     string
-	GitLabURL          string
-	GitLabToken        string
 	Repos              []indexer.RepoConfig
 
 	// Fusion search combines chunk, reranker and heading rankings using RRF.
@@ -90,8 +111,6 @@ func Load() (Config, error) {
 		}
 	}
 
-	gitlabToken := os.Getenv("GITLAB_TOKEN")
-	hasGitlab := false
 	configured := make(map[string]int, len(repos))
 	for i, r := range repos {
 		configured[r.Name]++
@@ -124,13 +143,26 @@ func Load() (Config, error) {
 		if err := repos[i].NormalizeExclusions(); err != nil {
 			e.fail(fmt.Errorf("REPOS_CONFIG: repo %q: %w", r.Name, err))
 		}
-		if r.IsGitLab() {
-			hasGitlab = true
-		} else if !r.SupportedSource() {
+		switch {
+		case r.SourceType == "gitlab":
+			e.fail(fmt.Errorf("REPOS_CONFIG: repo %q: source_type gitlab was removed, use source_type git with url set to the HTTPS or SSH address of the repository", r.Name))
+		case !r.SupportedSource():
 			e.fail(fmt.Errorf("REPOS_CONFIG: repo %q: unsupported source_type", r.Name))
 		}
+		if err := repos[i].NormalizeClientRoot(); err != nil {
+			e.fail(fmt.Errorf("REPOS_CONFIG: repo %q: %w", r.Name, err))
+		}
+		if r.RemoteID != "" && (!r.IsGit() || !remoteIDPattern.MatchString(r.RemoteID)) {
+			e.fail(fmt.Errorf("REPOS_CONFIG: repo %q: remote_id requires a Git source and has up to 128 letters, digits, dots, hyphens and underscores", r.Name))
+		}
 		if r.IsGit() {
-			if err := r.ValidateGit(); err != nil {
+			// The former API source accepted a directory written as "docs/".
+			// Only that one slash is dropped: "./" or "docs//" stay invalid
+			// instead of silently selecting another part of the repository.
+			if dir, ok := strings.CutSuffix(r.Path, "/"); ok && dir != "." && path.Clean(dir) == dir {
+				repos[i].Path = dir
+			}
+			if err := repos[i].ValidateGit(); err != nil {
 				e.fail(fmt.Errorf("REPOS_CONFIG: repo %q: %w", r.Name, err))
 			}
 		}
@@ -147,16 +179,8 @@ func Load() (Config, error) {
 			}
 		}
 	}
-	gitlabURL := os.Getenv("GITLAB_URL")
-	if hasGitlab {
-		if gitlabToken == "" {
-			e.fail(fmt.Errorf("GITLAB_TOKEN is required when REPOS_CONFIG contains GitLab repos"))
-		}
-		if gitlabURL == "" {
-			e.fail(fmt.Errorf("GITLAB_URL is required when REPOS_CONFIG contains GitLab repos"))
-		}
-	}
-
+	e.remoteIDs(repos)
+	e.workspaces(os.Getenv("WORKSPACES_CONFIG"), repos)
 	backend := strings.ToLower(e.str("EMBEDDER_BACKEND", "ollama"))
 	if backend != "ollama" && backend != "tei" {
 		e.fail(fmt.Errorf("EMBEDDER_BACKEND=%q: must be ollama or tei", backend))
@@ -201,14 +225,10 @@ func Load() (Config, error) {
 	} else if oauthIssuer != "" {
 		authServers = []string{oauthIssuer}
 	}
-	requiredScopes := []string{}
-	if v := os.Getenv("OAUTH_REQUIRED_SCOPES"); v != "" {
-		for _, s := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' }) {
-			if s != "" {
-				requiredScopes = append(requiredScopes, s)
-			}
-		}
+	scopes := func(name string) []string {
+		return strings.FieldsFunc(os.Getenv(name), func(r rune) bool { return r == ',' || r == ' ' })
 	}
+	requiredScopes := scopes("OAUTH_REQUIRED_SCOPES")
 
 	if oauthEnabled && (oauthIssuer == "" || oauthAudience == "") {
 		e.fail(fmt.Errorf("OAUTH_ENABLED=true requires OAUTH_ISSUER and OAUTH_AUDIENCE"))
@@ -232,6 +252,58 @@ func Load() (Config, error) {
 			publicRepos = append(publicRepos, name)
 		}
 	}
+	sessionKey := os.Getenv("VEDASILA_WEB_SESSION_KEY")
+	if sessionKey != "" && len(sessionKey) < webui.MinSessionKeyLength {
+		e.fail(fmt.Errorf("VEDASILA_WEB_SESSION_KEY must have at least %d characters", webui.MinSessionKeyLength))
+	}
+	oidcClientID := os.Getenv("VEDASILA_WEB_OIDC_CLIENT_ID")
+	oidcClientSecret := os.Getenv("VEDASILA_WEB_OIDC_CLIENT_SECRET")
+	oidcRedirectURL := os.Getenv("VEDASILA_WEB_OIDC_REDIRECT_URL")
+	oidcGroup := os.Getenv("VEDASILA_WEB_OIDC_GROUP")
+	// A part of the settings is a mistake. Above all a group without a client
+	// must not look like a restriction which is in force.
+	if oidcClientID != "" || oidcClientSecret != "" || oidcRedirectURL != "" || oidcGroup != "" {
+		if oidcClientID == "" || oidcClientSecret == "" || oidcRedirectURL == "" {
+			e.fail(errors.New("the web sign-in through OIDC requires VEDASILA_WEB_OIDC_CLIENT_ID, VEDASILA_WEB_OIDC_CLIENT_SECRET and VEDASILA_WEB_OIDC_REDIRECT_URL"))
+		} else if err := webui.ValidateRedirectURL(oidcRedirectURL); err != nil {
+			e.fail(fmt.Errorf("VEDASILA_WEB_OIDC_REDIRECT_URL: %w", err))
+		}
+		if !oauthEnabled {
+			e.fail(errors.New("VEDASILA_WEB_OIDC_CLIENT_ID requires OAUTH_ENABLED=true: the web interface accepts the tokens which /mcp accepts"))
+		}
+		if oidcGroup != strings.TrimSpace(oidcGroup) {
+			e.fail(errors.New("VEDASILA_WEB_OIDC_GROUP must not begin or end with a space"))
+		}
+	}
+	web := e.bool("VEDASILA_WEB", false)
+	databaseURL := os.Getenv("DATABASE_URL")
+	personalKeys := e.bool("VEDASILA_PERSONAL_KEYS", false)
+	var directory personalkey.KeycloakOptions
+	var editors []string
+	if personalKeys {
+		if databaseURL == "" || !oauthEnabled || !web || oidcClientID == "" {
+			e.fail(errors.New("VEDASILA_PERSONAL_KEYS=true requires DATABASE_URL, OAUTH_ENABLED=true, VEDASILA_WEB=true and the web sign-in through OIDC"))
+		}
+		directory = personalkey.KeycloakOptions{
+			Issuer: oauthIssuer, GroupPath: os.Getenv("VEDASILA_PERSONAL_KEYS_GROUP_PATH"),
+			ClientID:     os.Getenv("VEDASILA_PERSONAL_KEYS_STATUS_CLIENT_ID"),
+			ClientSecret: os.Getenv("VEDASILA_PERSONAL_KEYS_STATUS_CLIENT_SECRET"),
+			Scopes:       scopes("VEDASILA_PERSONAL_KEYS_STATUS_SCOPES"),
+		}
+		if err := directory.Validate(); err != nil {
+			e.fail(fmt.Errorf("VEDASILA_PERSONAL_KEYS=true requires a Keycloak realm in OAUTH_ISSUER, VEDASILA_PERSONAL_KEYS_GROUP_PATH, "+
+				"VEDASILA_PERSONAL_KEYS_STATUS_CLIENT_ID and VEDASILA_PERSONAL_KEYS_STATUS_CLIENT_SECRET: %w", err))
+		} else if directory.ClientID == oidcClientID {
+			e.fail(errors.New("VEDASILA_PERSONAL_KEYS_STATUS_CLIENT_ID must name another client than VEDASILA_WEB_OIDC_CLIENT_ID: it may view users"))
+		}
+		editors = e.subjects("VEDASILA_PERSONAL_KEYS_EDIT_SUBJECTS")
+		if personalkey.Claimed(apiKey) {
+			e.fail(errors.New("MCP_API_KEY must not look like a personal key"))
+		}
+	}
+	if os.Getenv("MCP_ENABLE_GITLAB_WRITES") != "" {
+		slog.Warn("MCP_ENABLE_GITLAB_WRITES was renamed and is ignored, set MCP_ENABLE_WRITES to enable editing")
+	}
 	cfg := Config{
 		EmbedderBackend:      backend,
 		OllamaURL:            ollamaURL,
@@ -248,12 +320,21 @@ func Load() (Config, error) {
 		BaseURL:              os.Getenv("MCP_BASE_URL"),
 		WebSearchOrigin:      webSearchOrigin,
 		PublicSearchRepos:    publicRepos,
-		EnableGitLabWrites:   e.bool("MCP_ENABLE_GITLAB_WRITES", false),
+		EnableWrites:         e.bool("MCP_ENABLE_WRITES", false),
+		CommitAuthorName:     e.identity("VEDASILA_COMMIT_AUTHOR_NAME", indexer.DefaultCommitAuthor.Name),
+		CommitAuthorEmail:    e.identity("VEDASILA_COMMIT_AUTHOR_EMAIL", indexer.DefaultCommitAuthor.Email),
 		EnableMaintenance:    e.bool("MCP_ENABLE_MAINTENANCE", false),
-		DatabaseURL:          os.Getenv("DATABASE_URL"),
+		Web:                  web,
+		WebSessionKey:        sessionKey,
+		WebSessionTTL:        e.duration("VEDASILA_WEB_SESSION_TTL", webui.DefaultSessionTTL),
+		WebTrustedProxies:    e.prefixes("VEDASILA_WEB_TRUSTED_PROXIES"),
+		WebOIDCClientID:      oidcClientID,
+		WebOIDCClientSecret:  oidcClientSecret,
+		WebOIDCRedirectURL:   oidcRedirectURL,
+		WebOIDCGroup:         oidcGroup,
+		PersonalKeys:         personalKeys,
+		DatabaseURL:          databaseURL,
 		OllamaHeadless:       os.Getenv("OLLAMA_HEADLESS_SVC"),
-		GitLabURL:            gitlabURL,
-		GitLabToken:          gitlabToken,
 		Repos:                repos,
 		RerankURL:            strings.TrimRight(os.Getenv("RERANK_URL"), "/"),
 		RerankFallbackURL:    strings.TrimRight(os.Getenv("RERANK_FALLBACK_URL"), "/"),
@@ -272,6 +353,9 @@ func Load() (Config, error) {
 		OAuthResourceURL:     oauthResource,
 		OAuthAuthServerURLs:  authServers,
 		AuthDisabled:         authDisabled,
+
+		PersonalKeysDirectory: directory,
+		PersonalKeyEditors:    editors,
 	}
 	if err := errors.Join(e.errs...); err != nil {
 		return Config{}, err
@@ -295,6 +379,57 @@ func (e *envReader) str(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// prefixes reads a comma-separated list of CIDR blocks.
+func (e *envReader) prefixes(key string) []netip.Prefix {
+	var out []netip.Prefix
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return nil
+	}
+	for _, item := range strings.Split(v, ",") {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(item))
+		if err != nil {
+			e.fail(fmt.Errorf("%s: %q is not a CIDR block such as 192.0.2.0/24 or 2001:db8::1/128", key, strings.TrimSpace(item)))
+			continue
+		}
+		out = append(out, prefix.Masked())
+	}
+	return out
+}
+
+// subjects reads a comma-separated list of OpenID Connect subjects. Each names
+// one account: there are no patterns. An error gives the position of an entry
+// and not its value, which identifies a person.
+func (e *envReader) subjects(key string) []string {
+	v := os.Getenv(key)
+	if v == "" {
+		return nil
+	}
+	var out []string
+	for i, item := range strings.Split(v, ",") {
+		subject := strings.TrimSpace(item)
+		switch {
+		case !personalkey.ValidSubject(subject) || strings.ContainsAny(subject, `*"`):
+			e.fail(fmt.Errorf("%s: entry %d is not the subject of one account; wildcards and quotes are not supported", key, i+1))
+		case slices.Contains(out, subject):
+			e.fail(fmt.Errorf("%s: entry %d repeats an earlier one", key, i+1))
+		default:
+			out = append(out, subject)
+		}
+	}
+	return out
+}
+
+// identity reads a part of a Git signature, which cannot hold angle brackets
+// or line breaks.
+func (e *envReader) identity(key, fallback string) string {
+	v := e.str(key, fallback)
+	if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "<>\r\n\x00") {
+		e.fail(fmt.Errorf("%s: must be non-empty without angle brackets or line breaks", key))
+	}
+	return v
 }
 
 func (e *envReader) required(key string) string {

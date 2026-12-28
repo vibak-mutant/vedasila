@@ -9,7 +9,7 @@ import (
 )
 
 // GenerationSeparator splits a chunk hash into "<version>@<generation>".
-// version is what change detection compares (GitLab blob SHA, Atlas model
+// version is what change detection compares (Git blob SHA, Atlas model
 // ContentHash); generation is unique per indexing run, so a re-index of an
 // unchanged version never collides with the rows it is about to replace
 // (idx_chunks_unique would otherwise swallow the new rows via ON CONFLICT
@@ -71,7 +71,7 @@ type RepoLocker interface {
 	TryLockRepo(ctx context.Context, repo string) (release func(), acquired bool, err error)
 }
 
-// HeadingVersionStore is the persistent GitLab heading index. Calls are
+// HeadingVersionStore is the persistent heading index of Git files. Calls are
 // serialized by the same repo lock as chunk generation changes. MemoryStore
 // has no heading index and must not refetch unchanged source files.
 type HeadingVersionStore interface {
@@ -206,6 +206,9 @@ type VectorStore interface {
 	Clear(ctx context.Context) error
 	// Len returns the total number of chunks.
 	Len(ctx context.Context) (int, error)
+	// HasSearchableRows reports whether searches can return any chunk. Rows
+	// hidden from them by SourceBinder.PinSources do not count.
+	HasSearchableRows(ctx context.Context) (bool, error)
 	// GetTracking returns map[path]version for a repo, derived from the
 	// stored chunks (TrackingVersion of chunks.hash) plus empty-file markers.
 	// A path whose chunks carry more than one generation (an unfinished swap)

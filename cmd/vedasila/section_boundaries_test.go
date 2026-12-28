@@ -8,52 +8,59 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/vibak-mutant/vedasila/internal/indexer"
 	"github.com/vibak-mutant/vedasila/internal/markdown"
 	"github.com/vibak-mutant/vedasila/internal/store"
 )
 
-// Exercise the tool handlers, including their validation and the GitLab
-// commit boundary. Background indexing is outside the scope of these edits.
-func editAtHeading(t *testing.T, doc, target, op, content string, drop bool, refusal string) string {
+// newEditFixture serves doc.md, which editAtHeading replaces for every case.
+func newEditFixture(t *testing.T) *pushFixture {
 	t.Helper()
-	f, gl := newFake(t, doc)
-	posted := false
-	f.beforeCommit = func(*fakeGitLab) { posted = true }
-	idx := indexer.New(nil, nil, gl, []indexer.RepoConfig{testRepo})
+	return newDocFixture(t, map[string]string{"doc.md": "seed\n"})
+}
+
+// Exercise the tool handlers, including their validation and the commit to the
+// remote. Background indexing is outside the scope of these edits.
+func editAtHeading(t *testing.T, f *pushFixture, doc, target, op, content string, drop bool, refusal string) string {
+	t.Helper()
+	// Failures belong to the subtest that edits.
+	defer func(outer *testing.T) { f.t = outer }(f.t)
+	f.t = t
+	f.sync()
+	f.write("doc.md", doc)
+	f.run(f.author, "add", "-A")
+	f.run(f.author, "commit", "-q", "--allow-empty", "-m", "case")
+	f.run(f.author, "push", "-q", "origin", "HEAD:main")
+	head, pushes := f.head(), f.pushes()
+
 	rx := &reindexer{}
 	rx.close()
 	args := map[string]any{
 		"filename": "doc.md", "heading_path": target, "commit_message": "edit section",
 		"content": content, "op": op, "drop_children": drop,
 	}
-	handle := patchSectionHandler(gl, idx, rx)
+	handle := patchSectionHandler(f.idx, rx)
 	if op == "before" || op == "after" {
-		handle = insertSectionHandler(gl, idx, rx)
+		handle = insertSectionHandler(f.idx, rx)
 		args["position"] = op
 	}
-	req := mcp.CallToolRequest{}
-	req.Params.Arguments = args
-	res, err := handle(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	failed, text := f.call(handle, args)
 	if refusal != "" {
-		if !res.IsError || !strings.Contains(res.Content[0].(mcp.TextContent).Text, refusal) {
-			t.Fatalf("want refusal containing %q, got %+v", refusal, res)
+		f.refusedUnchanged(head, failed, text, refusal)
+		if f.pushes() != pushes {
+			t.Fatal("refused edit was sent to the remote")
 		}
-		if posted || f.commits != 0 || f.content != doc {
-			t.Fatal("refused edit reached GitLab or changed the file")
-		}
-	} else if res.IsError || f.commits != 1 {
-		t.Fatalf("want one successful commit, got %d, result %+v", f.commits, res)
+	} else if failed || f.run(f.remote, "rev-list", "--count", head+"..refs/heads/main") != "1" {
+		t.Fatalf("want one successful commit, got error=%v %s", failed, text)
 	}
-	return f.content
+	got, ok := f.remoteFile("doc.md")
+	if !ok {
+		t.Fatal("document is gone")
+	}
+	return got
 }
 
 func TestSectionHandlersBoundaries(t *testing.T) {
+	f := newEditFixture(t)
 	const (
 		root      = "# Doc\r\n\r\n"
 		intro     = "Use `<!--` as an example.\r\n\r\n"
@@ -106,7 +113,7 @@ func TestSectionHandlersBoundaries(t *testing.T) {
 		{"comment left open", target, "before", "## Extra\n`<!--` <!--", false, "unbalanced", doc, full},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := editAtHeading(t, doc, tc.path, tc.op, tc.content, tc.drop, tc.refusal)
+			got := editAtHeading(t, f, doc, tc.path, tc.op, tc.content, tc.drop, tc.refusal)
 			if got != tc.want {
 				t.Errorf("wrong edit boundaries: got %q, want %q", got, tc.want)
 			}
@@ -116,6 +123,7 @@ func TestSectionHandlersBoundaries(t *testing.T) {
 }
 
 func TestSectionHandlersRejectOpenBoundaries(t *testing.T) {
+	f := newEditFixture(t)
 	for _, tc := range []struct{ name, doc, op, content string }{
 		{"repeated heading would expose fence", "# A\n\nbody\n\n# B\n\nneighbor", "replace_body", "# A <!--\n~~~\n-->"},
 		{"prepend would close comment early", "# A <!--\n~~~\n-->\n# B\nneighbor", "prepend", "-->"},
@@ -125,20 +133,21 @@ func TestSectionHandlersRejectOpenBoundaries(t *testing.T) {
 		{"insert after open child fence", "# A\n## Child\n~~~~\n~~~", "after", "# New"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			editAtHeading(t, tc.doc, "# A", tc.op, tc.content, false, "unbalanced")
+			editAtHeading(t, f, tc.doc, "# A", tc.op, tc.content, false, "unbalanced")
 		})
 	}
 	// Only the insertion point matters, not an unrelated open block below.
 	const doc = "# A\n\n## Child\n\n~~~"
-	if got := editAtHeading(t, doc, "# A", "append", "text", false, ""); got != "# A\n\ntext\n\n## Child\n\n~~~" {
+	if got := editAtHeading(t, f, doc, "# A", "append", "text", false, ""); got != "# A\n\ntext\n\n## Child\n\n~~~" {
 		t.Errorf("append before child: %q", got)
 	}
-	if got := editAtHeading(t, doc, "# A", "before", "# New", false, ""); got != "# New\n\n"+doc {
+	if got := editAtHeading(t, f, doc, "# A", "before", "# New", false, ""); got != "# New\n\n"+doc {
 		t.Errorf("insert before parent: %q", got)
 	}
 }
 
 func TestSectionHandlersPreservePossibleNeighbour(t *testing.T) {
+	f := newEditFixture(t)
 	const neighbour = "# B\ntail"
 	for _, tc := range []struct{ name, body, suffix string }{
 		{"quote ends paragraph", "Use `<!--\n> end`", ""},
@@ -157,24 +166,25 @@ func TestSectionHandlersPreservePossibleNeighbour(t *testing.T) {
 				doc := "# A\n\n" + tc.body + "\n\n" + neighbour + tc.suffix
 				// Even explicit removal of known children cannot authorize
 				// removing a possible sibling hidden by an unterminated block.
-				editAtHeading(t, doc, "# A", op, "new", true, "unbalanced")
+				editAtHeading(t, f, doc, "# A", op, "new", true, "unbalanced")
 			})
 		}
 	}
 
 	for _, body := range []string{"Use `<!--\n    end`", "<!--\n# Example\n-->", "<!-- note --> <!--\n# Example\n-->", "```\n# Example\n```"} {
 		doc := "# A\n\n" + body + "\n\n" + neighbour
-		if got := editAtHeading(t, doc, "# A", "replace_body", "new", false, ""); got != "# A\n\nnew\n\n"+neighbour {
+		if got := editAtHeading(t, f, doc, "# A", "replace_body", "new", false, ""); got != "# A\n\nnew\n\n"+neighbour {
 			t.Errorf("safe edit of %q changed its neighbour: %q", body, got)
 		}
 	}
 	const brokenChild = "## Child\n\n<!--\n# B\ntail"
-	if got := editAtHeading(t, "# A\n\nold\n\n"+brokenChild, "# A", "replace_body", "new", false, ""); got != "# A\n\nnew\n\n"+brokenChild {
+	if got := editAtHeading(t, f, "# A\n\nold\n\n"+brokenChild, "# A", "replace_body", "new", false, ""); got != "# A\n\nnew\n\n"+brokenChild {
 		t.Errorf("unrelated child changed: %q", got)
 	}
 }
 
 func TestSectionHandlersAllowIndentedExamples(t *testing.T) {
+	f := newEditFixture(t)
 	const neighbour = "# B\n\ntail"
 	for _, body := range []string{
 		"Text <!--\n    # Example\n-->",
@@ -188,7 +198,7 @@ func TestSectionHandlersAllowIndentedExamples(t *testing.T) {
 			{"replace", "# New", "# New\n\n" + neighbour},
 			{"delete", "", neighbour},
 		} {
-			if got := editAtHeading(t, doc, "# A", tc.op, tc.content, false, ""); got != tc.want {
+			if got := editAtHeading(t, f, doc, "# A", tc.op, tc.content, false, ""); got != tc.want {
 				t.Errorf("%s with %q: got %q, want %q", tc.op, body, got, tc.want)
 			}
 		}
@@ -196,6 +206,7 @@ func TestSectionHandlersAllowIndentedExamples(t *testing.T) {
 }
 
 func TestSectionHandlersProtectIndentedBlocks(t *testing.T) {
+	f := newEditFixture(t)
 	// In MkDocs the indentation belongs to a container. The heading
 	// remains visible even if a later "-->" ends the scanner's comment.
 	for _, tc := range []struct{ name, text string }{
@@ -209,13 +220,14 @@ func TestSectionHandlersProtectIndentedBlocks(t *testing.T) {
 		for _, op := range []string{"replace_body", "replace", "delete"} {
 			t.Run(tc.name+"/"+op, func(t *testing.T) {
 				doc := "# A\n\n" + tc.text + "\n\n<!-- end -->\n\n# C"
-				editAtHeading(t, doc, "# A", op, "new", true, "unbalanced")
+				editAtHeading(t, f, doc, "# A", op, "new", true, "unbalanced")
 			})
 		}
 	}
 }
 
 func TestSectionHandlersAlternatingAttributeQuotes(t *testing.T) {
+	f := newEditFixture(t)
 	for _, quotes := range []string{"\"'", "'\"", "\"'\"", "'\"'", "\"'\"'", "'\"'\""} {
 		body := "<div\n    class=\"box\"><span title=" + quotes[:1] + "\n<!--\n"
 		for i := 1; i < len(quotes); i++ {
@@ -229,7 +241,7 @@ func TestSectionHandlersAlternatingAttributeQuotes(t *testing.T) {
 			doc := "# A\n\n" + body + "\n\n" + tc.heading + "\n\n<!-- end -->\n\n# C"
 			for _, op := range []string{"replace_body", "replace", "delete"} {
 				t.Run(quotes+"/"+tc.name+"/"+op, func(t *testing.T) {
-					editAtHeading(t, doc, "# A", op, "new", true, "possible heading")
+					editAtHeading(t, f, doc, "# A", op, "new", true, "possible heading")
 				})
 			}
 		}
@@ -237,6 +249,7 @@ func TestSectionHandlersAlternatingAttributeQuotes(t *testing.T) {
 }
 
 func TestSectionHandlersHTMLBoundaries(t *testing.T) {
+	f := newEditFixture(t)
 	for _, tc := range []struct{ name, body string }{
 		{"multiline attribute", "<div title=\"\n<!--\n\">x</div>\n\n# B"},
 		{"attribute and list", "<div title=\"\n<!--\n\">x</div>\n\n- item\n\n    - # B"},
@@ -260,7 +273,7 @@ func TestSectionHandlersHTMLBoundaries(t *testing.T) {
 		for _, op := range []string{"replace_body", "replace", "delete"} {
 			t.Run(tc.name+"/"+op, func(t *testing.T) {
 				doc := "# A\n\n" + tc.body + "\n\n<!-- end -->\n\n# C"
-				editAtHeading(t, doc, "# A", op, "new", true, "possible heading")
+				editAtHeading(t, f, doc, "# A", op, "new", true, "possible heading")
 			})
 		}
 	}
@@ -284,7 +297,7 @@ func TestSectionHandlersHTMLBoundaries(t *testing.T) {
 			{"replace", "# New", "# New\n\n# C"},
 			{"delete", "", "# C"},
 		} {
-			if got := editAtHeading(t, doc, "# A", tc.op, tc.content, false, ""); got != tc.want {
+			if got := editAtHeading(t, f, doc, "# A", tc.op, tc.content, false, ""); got != tc.want {
 				t.Errorf("%s with %q: got %q, want %q", tc.op, body, got, tc.want)
 			}
 		}
@@ -292,6 +305,7 @@ func TestSectionHandlersHTMLBoundaries(t *testing.T) {
 }
 
 func TestSectionHandlersProtectListHeadings(t *testing.T) {
+	f := newEditFixture(t)
 	for _, tc := range []struct{ name, text string }{
 		{"attribute and nested list", "<div title=\"<!--\">ok</div>\n\n- item\n\n    - # B"},
 		{"nested list", "- item\n\n    - # B"},
@@ -313,7 +327,7 @@ func TestSectionHandlersProtectListHeadings(t *testing.T) {
 		for _, op := range []string{"replace_body", "replace", "delete"} {
 			t.Run(tc.name+"/"+op, func(t *testing.T) {
 				doc := "# A\n\n" + tc.text + "\n\n<!-- end -->\n\n# C"
-				editAtHeading(t, doc, "# A", op, "new", true, "possible heading")
+				editAtHeading(t, f, doc, "# A", op, "new", true, "possible heading")
 			})
 		}
 	}
@@ -331,7 +345,7 @@ func TestSectionHandlersProtectListHeadings(t *testing.T) {
 		"> - # Quoted",
 	} {
 		doc := "# A\n\n" + body + "\n\n# C"
-		if got := editAtHeading(t, doc, "# A", "replace_body", "new", false, ""); got != "# A\n\nnew\n\n# C" {
+		if got := editAtHeading(t, f, doc, "# A", "replace_body", "new", false, ""); got != "# A\n\nnew\n\n# C" {
 			t.Errorf("safe edit of %q changed the next section: %q", body, got)
 		}
 	}
@@ -349,8 +363,7 @@ func (s indexedParent) GetHeadingByPath(context.Context, string, string, string)
 func TestReadSectionIndexedParent(t *testing.T) {
 	const body = "# Doc\n```\n## Code\n```\n\nUse `<!--`.\n"
 	const whole = body + "##Child\nPrivate.\n"
-	_, gl := newFake(t, whole+"# Next\nOther.")
-	idx := indexer.New(nil, nil, gl, []indexer.RepoConfig{testRepo})
+	idx := newDocFixture(t, map[string]string{"doc.md": whole + "# Next\nOther."}).idx
 	for _, tc := range []struct {
 		name            string
 		end             int

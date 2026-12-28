@@ -27,6 +27,8 @@ func gitSourceSnapshot(files map[string]string) sourceSnapshot {
 		// Prefix lengths keep distinct path/blob pairs unambiguous.
 		fmt.Fprintf(hash, "%d:%s%d:%s", len(path), path, len(blob), blob)
 	}
+	// The prefix is stored in source_poll_state and dates from the former API
+	// source. Changing it would report every source as changed after an upgrade.
 	return sourceSnapshot{fingerprint: "gitlab:" + hex.EncodeToString(hash.Sum(nil)), documents: len(files)}
 }
 
@@ -102,6 +104,7 @@ func observeHeadingPublicationFailure(repo string, err error) {
 func (idx *Indexer) initializeSourceMetrics() {
 	for _, repo := range idx.repos {
 		metrics.SourcePollErrors.WithLabelValues(repo.Name)
+		metrics.SourceOversizedFiles.WithLabelValues(repo.Name)
 		metrics.SourcePollDuration.WithLabelValues(repo.Name, "success")
 		metrics.SourcePollDuration.WithLabelValues(repo.Name, "error")
 		metrics.SourceHeadingErrors.WithLabelValues(repo.Name, "parse")

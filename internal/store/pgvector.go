@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -36,6 +37,8 @@ type PgvectorStore struct {
 	metaPinned bool
 	metaModel  string
 	metaDim    int
+
+	sources atomic.Pointer[[]SourceBinding] // what PinSources set, nil without Workspaces
 }
 
 // execer is the subset of pgxpool.Pool / pgx.Tx used by helpers that must
@@ -246,7 +249,7 @@ func (s *PgvectorStore) Insert(ctx context.Context, repo string, docs []Document
 	if len(docs) == 0 {
 		return nil
 	}
-	return s.inTx(ctx, "insert", func(tx pgx.Tx) error {
+	return s.inSourceTx(ctx, "insert", repo, func(tx pgx.Tx) error {
 		if err := s.checkPinnedModel(ctx, tx); err != nil {
 			return err
 		}
@@ -354,8 +357,11 @@ func (s *PgvectorStore) replaceAtlas(ctx context.Context, repo string, docs []Do
 	}
 	var removedHeadings int64
 	err := s.inModelTx(ctx, "publish Atlas", func(tx pgx.Tx) error {
+		if err := s.checkBinding(ctx, tx, repo); err != nil {
+			return err
+		}
 		// Acquire the union in one order before incrementing the new and
-		// decrementing the old generation, including hashes shared with GitLab.
+		// decrementing the old generation, including hashes shared with Git sources.
 		hashes := make([][]byte, len(docs))
 		for i := range docs {
 			hashes[i] = docs[i].ContentHash[:]
@@ -489,7 +495,7 @@ func (s *PgvectorStore) inTxWithOptions(ctx context.Context, what string, option
 
 func (s *PgvectorStore) Delete(ctx context.Context, repo string, path string) error {
 	var headingsChanged bool
-	err := s.inTx(ctx, "delete path", func(tx pgx.Tx) error {
+	err := s.inSourceTx(ctx, "delete path", repo, func(tx pgx.Tx) error {
 		if err := decRefForCondition(ctx, tx, "repo = $1 AND path = $2", repo, path); err != nil {
 			return fmt.Errorf("delete chunks: %w", err)
 		}
@@ -511,22 +517,26 @@ func (s *PgvectorStore) Delete(ctx context.Context, repo string, path string) er
 }
 
 func (s *PgvectorStore) DeleteGeneration(ctx context.Context, repo, hash string) error {
-	if err := decRefForCondition(ctx, s.pool, "repo = $1 AND hash = $2", repo, hash); err != nil {
-		return fmt.Errorf("delete chunks of generation: %w", err)
-	}
-	return nil
+	return s.inSourceTx(ctx, "delete generation", repo, func(tx pgx.Tx) error {
+		if err := decRefForCondition(ctx, tx, "repo = $1 AND hash = $2", repo, hash); err != nil {
+			return fmt.Errorf("delete chunks of generation: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *PgvectorStore) DeleteExceptHash(ctx context.Context, repo, keepHash string) error {
-	if err := decRefForCondition(ctx, s.pool, "repo = $1 AND hash != $2", repo, keepHash); err != nil {
-		return fmt.Errorf("delete chunks except hash: %w", err)
-	}
-	return nil
+	return s.inSourceTx(ctx, "delete former generations", repo, func(tx pgx.Tx) error {
+		if err := decRefForCondition(ctx, tx, "repo = $1 AND hash != $2", repo, keepHash); err != nil {
+			return fmt.Errorf("delete chunks except hash: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *PgvectorStore) MarkFileEmpty(ctx context.Context, repo, path, blobSHA string) error {
 	var removedHeadings int64
-	err := s.inTx(ctx, "mark file empty", func(tx pgx.Tx) error {
+	err := s.inSourceTx(ctx, "mark file empty", repo, func(tx pgx.Tx) error {
 		if err := decRefForCondition(ctx, tx, "repo = $1 AND path = $2", repo, path); err != nil {
 			return fmt.Errorf("delete chunks: %w", err)
 		}
@@ -548,27 +558,29 @@ func (s *PgvectorStore) MarkFileEmpty(ctx context.Context, repo, path, blobSHA s
 }
 
 func (s *PgvectorStore) DeleteRepo(ctx context.Context, repo string) error {
-	return s.inTx(ctx, "delete repo", func(tx pgx.Tx) error {
-		if err := decRefForCondition(ctx, tx, "repo = $1", repo); err != nil {
-			return fmt.Errorf("delete repo chunks: %w", err)
-		}
-		if _, err := tx.Exec(ctx, "DELETE FROM document_headings WHERE repo = $1", repo); err != nil {
-			return fmt.Errorf("delete repo headings: %w", err)
-		}
-		if _, err := tx.Exec(ctx, "DELETE FROM heading_file_versions WHERE repo = $1", repo); err != nil {
-			return fmt.Errorf("delete repo heading versions: %w", err)
-		}
-		if _, err := tx.Exec(ctx, "DELETE FROM indexed_empty_files WHERE repo = $1", repo); err != nil {
-			return fmt.Errorf("delete repo empty-file markers: %w", err)
-		}
-		if _, err := tx.Exec(ctx, "DELETE FROM atlas_documents WHERE repo=$1", repo); err != nil {
-			return fmt.Errorf("delete repo Atlas documents: %w", err)
-		}
-		if _, err := tx.Exec(ctx, "DELETE FROM git_chunk_stage WHERE repo=$1", repo); err != nil {
-			return fmt.Errorf("delete repo staged Git chunks: %w", err)
-		}
-		return nil
-	})
+	return s.inSourceTx(ctx, "delete repo", repo, func(tx pgx.Tx) error { return deleteRepoRows(ctx, tx, repo) })
+}
+
+func deleteRepoRows(ctx context.Context, tx pgx.Tx, repo string) error {
+	if err := decRefForCondition(ctx, tx, "repo = $1", repo); err != nil {
+		return fmt.Errorf("delete repo chunks: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM document_headings WHERE repo = $1", repo); err != nil {
+		return fmt.Errorf("delete repo headings: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM heading_file_versions WHERE repo = $1", repo); err != nil {
+		return fmt.Errorf("delete repo heading versions: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM indexed_empty_files WHERE repo = $1", repo); err != nil {
+		return fmt.Errorf("delete repo empty-file markers: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM atlas_documents WHERE repo=$1", repo); err != nil {
+		return fmt.Errorf("delete repo Atlas documents: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM git_chunk_stage WHERE repo=$1", repo); err != nil {
+		return fmt.Errorf("delete repo staged Git chunks: %w", err)
+	}
+	return nil
 }
 
 // GetCachedEmbeddings looks up cached vectors by their content hashes and
@@ -857,7 +869,7 @@ func (s *PgvectorStore) Search(ctx context.Context, vec []float32, k int, filter
 		}
 	}
 
-	where, verified, args := filter.chunkPredicate(pgvector.NewVector(vec), queryText, k)
+	where, verified, args := s.bound(filter).chunkPredicate(pgvector.NewVector(vec), queryText, k)
 	nearest := filter.nearestCTEs("chunks", "id", where, verified, "$3 * 5")
 	rows, err := tx.Query(ctx, fmt.Sprintf(searchSQL, nearest, where+verified), args...)
 	if err != nil {
@@ -925,7 +937,7 @@ func (s *PgvectorStore) lexicalSearch(ctx context.Context, query string, k int, 
 	if sections {
 		group += ",section_meta"
 	}
-	where, verified, args := filter.chunkPredicate(query, k)
+	where, verified, args := s.bound(filter).chunkPredicate(query, k)
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(sql, group, where+verified), args...)
 	if err != nil {
 		return nil, err
@@ -1009,15 +1021,12 @@ func (s *PgvectorStore) GetTracking(ctx context.Context, repo string) (map[strin
 // ListPaths returns all distinct file paths for a repo.
 // If repo is empty, returns paths across all repos.
 func (s *PgvectorStore) ListPaths(ctx context.Context, repo string) ([]string, error) {
-	var query string
-	var args []any
+	where, args := "true", []any(nil)
 	if repo != "" {
-		query = "SELECT DISTINCT path FROM chunks WHERE repo = $1 ORDER BY path"
-		args = []any{repo}
-	} else {
-		query = "SELECT DISTINCT path FROM chunks ORDER BY path"
+		where, args = "repo = $1", []any{repo}
 	}
-	rows, err := s.pool.Query(ctx, query, args...)
+	condition, args := s.boundCondition(args...)
+	rows, err := s.pool.Query(ctx, "SELECT DISTINCT path FROM chunks WHERE "+where+condition+" ORDER BY path", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list paths: %w", err)
 	}
@@ -1055,7 +1064,7 @@ func (s *PgvectorStore) RegexScan(ctx context.Context, pattern string, filter Se
 		return nil, fmt.Errorf("set statement_timeout: %w", err)
 	}
 
-	where, verified, args := filter.chunkPredicate(pattern, limit)
+	where, verified, args := s.bound(filter).chunkPredicate(pattern, limit)
 	rows, err := tx.Query(ctx, `SELECT repo, path, filename,
 				substring(text from $1) as match,
 				1.0 AS score
@@ -1111,24 +1120,22 @@ func (s *PgvectorStore) TruncateHeadings(ctx context.Context) error {
 
 // DeleteHeadingsForPath removes all heading rows for (repo, path).
 func (s *PgvectorStore) DeleteHeadingsForPath(ctx context.Context, repo, path string) error {
-	if _, err := s.pool.Exec(ctx,
-		"DELETE FROM document_headings WHERE repo = $1 AND path = $2",
-		repo, path,
-	); err != nil {
-		return fmt.Errorf("delete headings for path: %w", err)
-	}
-	return nil
+	return s.inSourceTx(ctx, "delete headings for path", repo, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM document_headings WHERE repo = $1 AND path = $2", repo, path); err != nil {
+			return fmt.Errorf("delete headings for path: %w", err)
+		}
+		return nil
+	})
 }
 
 // DeleteHeadingsForRepo removes all heading rows for a repo.
 func (s *PgvectorStore) DeleteHeadingsForRepo(ctx context.Context, repo string) error {
-	if _, err := s.pool.Exec(ctx,
-		"DELETE FROM document_headings WHERE repo = $1",
-		repo,
-	); err != nil {
-		return fmt.Errorf("delete headings for repo: %w", err)
-	}
-	return nil
+	return s.inSourceTx(ctx, "delete headings for repo", repo, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM document_headings WHERE repo = $1", repo); err != nil {
+			return fmt.Errorf("delete headings for repo: %w", err)
+		}
+		return nil
+	})
 }
 
 // DeleteHeadingsExceptPaths removes heading rows of repo whose path is not
@@ -1137,13 +1144,15 @@ func (s *PgvectorStore) DeleteHeadingsExceptPaths(ctx context.Context, repo stri
 	if keepPaths == nil {
 		keepPaths = []string{}
 	}
-	if _, err := s.pool.Exec(ctx,
-		"DELETE FROM document_headings WHERE repo = $1 AND NOT (path = ANY($2::text[]))",
-		repo, keepPaths,
-	); err != nil {
-		return fmt.Errorf("delete headings except paths: %w", err)
-	}
-	return nil
+	return s.inSourceTx(ctx, "delete headings except paths", repo, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			"DELETE FROM document_headings WHERE repo = $1 AND NOT (path = ANY($2::text[]))",
+			repo, keepPaths,
+		); err != nil {
+			return fmt.Errorf("delete headings except paths: %w", err)
+		}
+		return nil
+	})
 }
 
 // CountHeadings returns total heading rows and pending (embedding IS NULL) count.
@@ -1214,12 +1223,13 @@ func (s *PgvectorStore) HeadingIndexStats(ctx context.Context, repo string) (Hea
 // Reads omit the embedding column.
 func (s *PgvectorStore) GetHeadingByPath(ctx context.Context, repo, path, headingPath string) (*HeadingRow, error) {
 	var h HeadingRow
+	condition, args := s.boundCondition(repo, path, headingPath)
 	err := s.pool.QueryRow(ctx,
 		`SELECT repo, path, line_start, line_end, level, title, heading_path, inserted_at
 		 FROM document_headings
-		 WHERE repo = $1 AND path = $2 AND heading_path = $3
+		 WHERE repo = $1 AND path = $2 AND heading_path = $3`+condition+`
 		 LIMIT 1`,
-		repo, path, headingPath,
+		args...,
 	).Scan(
 		&h.Repo, &h.Path, &h.LineStart, &h.LineEnd,
 		&h.Level, &h.Title, &h.HeadingPath, &h.InsertedAt,
@@ -1268,7 +1278,8 @@ func (s *PgvectorStore) listHeadingsForFile(ctx context.Context, repo, exactPath
 		       )
 		   )`
 	}
-	rows, err := s.pool.Query(ctx, query+" ORDER BY line_start", args...)
+	condition, args := s.boundCondition(args...)
+	rows, err := s.pool.Query(ctx, query+condition+" ORDER BY line_start", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list headings for file: %w", err)
 	}
@@ -1298,22 +1309,24 @@ func (s *PgvectorStore) ListHeadingsByPrefix(ctx context.Context, repo, prefix s
 	var rows pgx.Rows
 	var err error
 	if prefix == "" {
+		condition, args := s.boundCondition(repo, maxDepth)
 		rows, err = s.pool.Query(ctx,
 			`SELECT repo, path, line_start, line_end, level, title, heading_path, inserted_at
 			 FROM document_headings
 			 WHERE repo = $1
-			   AND ($2::int = 0 OR level <= $2)
+			   AND ($2::int = 0 OR level <= $2)`+condition+`
 			 ORDER BY path, line_start`,
-			repo, maxDepth,
+			args...,
 		)
 	} else {
+		condition, args := s.boundCondition(repo, escapeLike(prefix), maxDepth)
 		rows, err = s.pool.Query(ctx,
 			`SELECT repo, path, line_start, line_end, level, title, heading_path, inserted_at
 			 FROM document_headings
 			 WHERE repo = $1 AND path LIKE $2 || '%' ESCAPE '\'
-			   AND ($3::int = 0 OR level <= $3)
+			   AND ($3::int = 0 OR level <= $3)`+condition+`
 			 ORDER BY path, line_start`,
-			repo, escapeLike(prefix), maxDepth,
+			args...,
 		)
 	}
 	if err != nil {
@@ -1348,16 +1361,18 @@ func (s *PgvectorStore) UpdateHeadingEmbedding(ctx context.Context, h PendingHea
 	if len(embedding) == 0 {
 		return fmt.Errorf("update heading embedding: empty embedding")
 	}
-	if _, err := s.pool.Exec(ctx,
-		`UPDATE document_headings
-		 SET embedding = $5, claimed_until = NULL, attempts = 0
-		 WHERE repo = $1 AND path = $2 AND line_start = $3
-		   AND heading_path = $4 AND embedding IS NULL`,
-		h.Repo, h.Path, h.LineStart, h.HeadingPath, pgvector.NewVector(embedding),
-	); err != nil {
-		return fmt.Errorf("update heading embedding: %w", err)
-	}
-	return nil
+	return s.inSourceTx(ctx, "update heading embedding", h.Repo, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`UPDATE document_headings
+			 SET embedding = $5, claimed_until = NULL, attempts = 0
+			 WHERE repo = $1 AND path = $2 AND line_start = $3
+			   AND heading_path = $4 AND embedding IS NULL`,
+			h.Repo, h.Path, h.LineStart, h.HeadingPath, pgvector.NewVector(embedding),
+		); err != nil {
+			return fmt.Errorf("update heading embedding: %w", err)
+		}
+		return nil
+	})
 }
 
 // ClaimPendingHeadings reserves up to batch pending rows (embedding IS NULL,
@@ -1365,7 +1380,8 @@ func (s *PgvectorStore) UpdateHeadingEmbedding(ctx context.Context, h PendingHea
 // first, in one UPDATE ... RETURNING: the reservation is the claimed_until
 // column, not a row lock, so it outlives the statement and covers the
 // embedding HTTP call. FOR UPDATE SKIP LOCKED in the subquery keeps two
-// concurrent claimers from picking the same rows.
+// concurrent claimers from picking the same rows. With pinned sources only
+// rows of the bound ones are claimed.
 func (s *PgvectorStore) ClaimPendingHeadings(ctx context.Context, batch int) ([]PendingHeading, error) {
 	if batch <= 0 {
 		return nil, nil
@@ -1375,6 +1391,7 @@ func (s *PgvectorStore) ClaimPendingHeadings(ctx context.Context, batch int) ([]
 	if err := s.checkPinnedModel(ctx, s.pool); err != nil {
 		return nil, err
 	}
+	condition, args := s.boundCondition(batch, HeadingClaimTTL.Seconds(), HeadingMaxEmbedAttempts)
 	rows, err := s.pool.Query(ctx,
 		`UPDATE document_headings h
 		 SET claimed_until = now() + make_interval(secs => $2),
@@ -1384,14 +1401,14 @@ func (s *PgvectorStore) ClaimPendingHeadings(ctx context.Context, batch int) ([]
 		     FROM document_headings
 		     WHERE embedding IS NULL
 		       AND attempts < $3
-		       AND (claimed_until IS NULL OR claimed_until < now())
+		       AND (claimed_until IS NULL OR claimed_until < now())`+condition+`
 		     ORDER BY inserted_at ASC
 		     LIMIT $1
 		     FOR UPDATE SKIP LOCKED
 		 ) c
 		 WHERE h.repo = c.repo AND h.path = c.path AND h.line_start = c.line_start
 		 RETURNING h.repo, h.path, h.line_start, h.heading_path`,
-		batch, HeadingClaimTTL.Seconds(), HeadingMaxEmbedAttempts,
+		args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("claim pending headings: %w", err)
@@ -1414,7 +1431,9 @@ func (s *PgvectorStore) ClaimPendingHeadings(ctx context.Context, batch int) ([]
 
 // RefundHeadingAttempts decrements attempts of the given rows (not below 0)
 // and leaves claimed_until as is, so the rows stay hidden until the claim
-// expires and the worker moves on to other rows meanwhile.
+// expires and the worker moves on to other rows meanwhile. Rows of a source
+// which another instance has rebound since are skipped: the statement reads
+// bindings and rows in one snapshot, so it cannot touch the new ones.
 func (s *PgvectorStore) RefundHeadingAttempts(ctx context.Context, keys []HeadingKey) error {
 	if len(keys) == 0 {
 		return nil
@@ -1425,12 +1444,17 @@ func (s *PgvectorStore) RefundHeadingAttempts(ctx context.Context, keys []Headin
 	for i, k := range keys {
 		repos[i], paths[i], lines[i] = k.Repo, k.Path, int32(k.LineStart)
 	}
+	condition, args := s.boundCondition(repos, paths, lines)
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE document_headings h
 		 SET attempts = GREATEST(h.attempts - 1, 0)
-		 FROM unnest($1::text[], $2::text[], $3::int4[]) AS k(repo, path, line_start)
+		 FROM (
+		     SELECT repo, path, line_start
+		     FROM unnest($1::text[], $2::text[], $3::int4[]) AS u(repo, path, line_start)
+		     WHERE true`+condition+`
+		 ) k
 		 WHERE h.repo = k.repo AND h.path = k.path AND h.line_start = k.line_start`,
-		repos, paths, lines,
+		args...,
 	); err != nil {
 		return fmt.Errorf("refund heading attempts: %w", err)
 	}
@@ -1445,7 +1469,7 @@ func (s *PgvectorStore) SaveHeadings(ctx context.Context, repo, path string, hea
 	if len(headings) == 0 {
 		return s.DeleteHeadingsForPath(ctx, repo, path)
 	}
-	return s.inTx(ctx, "save headings", func(tx pgx.Tx) error {
+	return s.inSourceTx(ctx, "save headings", repo, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "DELETE FROM document_headings WHERE repo = $1 AND path = $2", repo, path); err != nil {
 			return fmt.Errorf("delete existing headings: %w", err)
 		}
@@ -1507,7 +1531,7 @@ func (s *PgvectorStore) SearchHeadings(ctx context.Context, query string, queryV
 	var err error
 	if degraded {
 		// FTS-only path: no vector candidates, score is FTS rank score.
-		where, verified, args := filter.headingPredicate(query, limit)
+		where, verified, args := s.bound(filter).headingPredicate(query, limit)
 		rows, err = s.pool.Query(ctx,
 			`WITH fts_candidates AS (
 			    SELECT repo, path, line_start,
@@ -1534,7 +1558,7 @@ func (s *PgvectorStore) SearchHeadings(ctx context.Context, query string, queryV
 		// Hybrid reciprocal rank fusion. The contribution at
 		// rank>50 is <0.012; widening cutoff only inflates JOIN cost. k=60 is
 		// the canonical RRF constant from Cormack et al. 2009.
-		where, verified, args := filter.headingPredicate(pgvector.NewVector(queryVec), query, limit)
+		where, verified, args := s.bound(filter).headingPredicate(pgvector.NewVector(queryVec), query, limit)
 		nearest := filter.nearestCTEs("document_headings", "repo, path, line_start", " AND embedding IS NOT NULL"+where, verified, "50")
 		rows, err = s.pool.Query(ctx,
 			`WITH `+nearest+`, vec_candidates AS (

@@ -23,6 +23,7 @@ RUN apk add --no-cache ca-certificates=20261020-r0 curl=8.14.1-r3 \
 COPY --from=builder /app/vedasila /usr/local/bin/vedasila
 COPY LICENSE /usr/share/licenses/vedasila/LICENSE
 COPY licenses/goldmark.txt /usr/share/licenses/vedasila/goldmark.txt
+COPY licenses/mermaid.txt /usr/share/licenses/vedasila/mermaid.txt
 COPY --from=builder /tmp/THIRD-PARTY-NOTICES.txt /usr/share/licenses/vedasila/
 COPY licenses/alpine-packages.awk /usr/share/licenses/vedasila/
 COPY scripts/quickstart/start.sh /start.sh

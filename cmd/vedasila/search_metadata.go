@@ -59,9 +59,17 @@ type snapshotStatus struct {
 	StaleAfterSeconds int64      `json:"stale_after_seconds"`
 }
 
-func addSourceStatus(ctx context.Context, result *mcp.CallToolResult, st store.VectorStore, idx *indexer.Indexer, filter store.SearchFilter, requestedRepo string, results []fusionResult) {
+// sourceState is how current the index of one searched source is.
+type sourceState struct {
+	repo  indexer.RepoConfig
+	state snapshotStatus
+}
+
+// sourceStates reports, in the order of the configuration, the sources of the
+// results, the requested one and every searched snapshot.
+func sourceStates(ctx context.Context, st store.VectorStore, idx *indexer.Indexer, filter store.SearchFilter, requestedRepo string, results []fusionResult) []sourceState {
 	if idx == nil {
-		return
+		return nil
 	}
 	wanted := map[string]bool{}
 	for _, r := range results {
@@ -74,8 +82,7 @@ func addSourceStatus(ctx context.Context, result *mcp.CallToolResult, st store.V
 	// otherwise successful retrieval until its entire MCP deadline expires.
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
-	sources := map[string]snapshotStatus{}
-	var notes strings.Builder
+	var sources []sourceState
 	eligible := filter.SearchRepos()
 	for _, repo := range idx.Repos() {
 		if !slices.Contains(eligible, repo.Name) || !repo.UsesSnapshot() && !wanted[repo.Name] {
@@ -99,6 +106,20 @@ func addSourceStatus(ctx context.Context, result *mcp.CallToolResult, st store.V
 				}
 			}
 		}
+		sources = append(sources, sourceState{repo: repo, state: state})
+	}
+	return sources
+}
+
+func addSourceStatus(ctx context.Context, result *mcp.CallToolResult, st store.VectorStore, idx *indexer.Indexer, filter store.SearchFilter, requestedRepo string, results []fusionResult) {
+	states := sourceStates(ctx, st, idx, filter, requestedRepo, results)
+	if len(states) == 0 {
+		return
+	}
+	sources := map[string]snapshotStatus{}
+	var notes strings.Builder
+	for _, s := range states {
+		repo, state := s.repo, s.state
 		if repo.UsesSnapshot() && state.Status != "fresh" {
 			fmt.Fprintf(&notes, "%s snapshot %s: %s", repo.SnapshotName(), repo.Name, state.Status)
 			if state.LastSuccess != nil {
@@ -107,9 +128,6 @@ func addSourceStatus(ctx context.Context, result *mcp.CallToolResult, st store.V
 			notes.WriteString(".\n")
 		}
 		sources[repo.Name] = state
-	}
-	if len(sources) == 0 {
-		return
 	}
 	meta, ok := result.StructuredContent.(map[string]any)
 	if !ok {

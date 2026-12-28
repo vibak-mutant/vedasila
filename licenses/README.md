@@ -15,6 +15,28 @@ and dependencies. The generator supports the project's CGO-disabled builds.
 go run licenses/go_notices.go ./vedasila > THIRD-PARTY-NOTICES.txt
 ```
 
+## Diagram library
+
+The web interface draws Mermaid diagrams in the reader's browser with a copy of
+the library which is embedded in the binary, so nothing is loaded from another
+origin.
+
+| | |
+| --- | --- |
+| Library | [mermaid](https://github.com/mermaid-js/mermaid) 11.17.2, MIT |
+| Origin | `dist/mermaid.min.js` of `https://registry.npmjs.org/mermaid/-/mermaid-11.17.2.tgz` |
+| Package integrity | `sha512-V6K3C8EBdEsPFZXSKMJe6ppQOENxuHARr9GvHX4hh47lAbhMRD9qf4oEK7LoaRQxULMa80/qt5gHO73aCleBBg==` |
+| SHA-256 of the file | `581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8` |
+| Kept as | `internal/webui/static/mermaid.min.js.gz`, the file compressed with `gzip -9 -n` |
+
+[`scripts/vendor-mermaid.sh`](../scripts/vendor-mermaid.sh) rebuilds the copy
+and checks both digests. The licenses of the library and of the packages its
+bundle is built from are in [`mermaid.txt`](mermaid.txt), which the container
+keeps as `/usr/share/licenses/vedasila/mermaid.txt`. Include that file with a
+binary archive too.
+
+## Operating system packages
+
 The container also records package names, versions, origins and declared
 licenses from its own installed Alpine package database in
 `/usr/share/licenses/vedasila/alpine-packages.tsv`. Use that inventory for the

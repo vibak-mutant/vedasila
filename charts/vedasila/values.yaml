@@ -1,7 +1,7 @@
 image:
   repository: ghcr.io/vibak-mutant/vedasila
   # Clear digest to use tag (defaults to appVersion).
-  digest: sha256:6160ada62e860fd33f7d3031d10437fb91e433b3317563d3ded48f70be6376a9
+  digest: sha256:37c2ff4a74e2b89879e8fcbc3098f5e2ef3469833bd96640c45ffac46dfa7aea
   tag: ""
   pullPolicy: IfNotPresent
 
@@ -10,6 +10,17 @@ image:
 existingSecret: ""
 # Change this after updating Secret contents to restart the pod.
 configRevision: "1"
+# Accept the shared MCP_API_KEY of the credentials Secret. false needs OAuth,
+# see Without the shared key in the README of the chart.
+apiKeyEnabled: true
+
+# SSH sources. A dedicated Secret in the release namespace with the private key
+# and a verified known_hosts file of the Git servers. Required for ssh:// URLs.
+ssh:
+  existingSecret: ""
+  # Names of the two entries in that Secret.
+  privateKeyKey: ssh-privatekey
+  knownHostsKey: known_hosts
 
 # Change the URL to a trusted repository before installing.
 repositories:
@@ -20,12 +31,13 @@ repositories:
     path: docs
     extensions: [".md"]
 
-# An existing claim takes precedence over automatic cache provisioning.
-existingClaim: ""
-cache:
-  enabled: true
-  size: 2Gi
-  storageClass: ""
+# Workspaces group the repositories by client, in the order of display. Each
+# repository belongs to exactly one and the first of a workspace is its primary
+# source. Empty keeps an installation without workspaces. They set the context
+# of work, not access rights: see docs/workspaces.md before you enable them.
+# Workspaces require an image newer than 1.0.0.
+# Example: [{id: alpha, name: Alpha, sources: [handbook]}]
+workspaces: []
 
 postgresql:
   enabled: true
@@ -55,9 +67,23 @@ embedding:
   url: ""
   model: qwen3-embedding:0.6b
   dimension: 1024
+# Read-only web interface below /ui/. Readers sign in with MCP_API_KEY or
+# through an OpenID provider, see Single sign-on in the README of the chart.
 webEnabled: false
-# Non-sensitive application settings only, for example GITLAB_URL.
-extraEnv: {}
+# Lifetime of a sign-in, a Go duration. Empty keeps the server default of 12h.
+# The key which encrypts the session cookie is VEDASILA_WEB_SESSION_KEY of the
+# credentials Secret. The generated Secret includes one.
+webSessionTTL: ""
+# CIDR blocks of the reverse proxies whose X-Forwarded-For names the reader of
+# the web interface, for example the pod addresses of the ingress controller.
+# Only the limit of failed sign-ins uses it. Empty trusts no header.
+webTrustedProxies: []
+# Non-sensitive application settings only, for example VEDASILA_LANGUAGES.
+extraEnv:
+  # The soft memory limit of the Go runtime, which makes it collect garbage
+  # sooner when many large pages are asked for at once. Change it together with
+  # resources.limits.memory and keep about 100 MiB below that limit for Git.
+  GOMEMLIMIT: 400MiB
 resources:
   requests:
     cpu: 100m

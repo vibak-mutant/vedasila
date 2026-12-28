@@ -83,15 +83,16 @@ func TestSmokePublicDemo(t *testing.T) {
 	if !strings.Contains(strings.ToLower(string(doc)), strings.ToLower(canary.Query)) {
 		t.Fatal("demo query missing from document")
 	}
-	_, gl := newFake(t, string(doc))
-	repo := indexer.RepoConfig{Name: canary.Repo, Project: "sample/handbook", Branch: "main"}
-	res := testTOC(t, gl, store.NewMemoryStore(), repo, p.TOC.Path)
+	repo := testRepo
+	repo.Name = canary.Repo
+	newRepoFixture(t, repo, map[string]string{canary.Path: string(doc)})
+	res := testTOC(t, store.NewMemoryStore(), repo, p.TOC.Path)
 	if res.IsError {
 		t.Fatalf("get_toc: %v", res.Content)
 	}
 	assertSmokeError(t, checkSmokeTOC(res.Content[0].(mcp.TextContent).Text, p.TOC.Headings), "")
 	hits := []fusionResult{{Repo: canary.Repo, Path: canary.Path, Text: "# Assembly guide", Source: "heading", Revision: strings.Repeat("a", 40)}}
-	idx := indexer.New(nil, nil, gl, []indexer.RepoConfig{repo})
+	idx := indexer.New(nil, nil, []indexer.RepoConfig{repo})
 	res = formatSearchResults(t.Context(), idx, corpusFilter(idx, "", store.ScopeOperational), hits, false)
 	assertSmokeError(t, checkSmokeResult(res.Content[0].(mcp.TextContent).Text, res.StructuredContent, canary), "")
 }

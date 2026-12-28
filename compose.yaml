@@ -7,7 +7,6 @@ services:
       - ./scripts/quickstart/keys.sh:/keys.sh:ro
       - database-key:/run/database
       - api-key:/run/api
-      - git-cache:/cache
       - trust:/trust
 
   db:
@@ -49,7 +48,7 @@ services:
     command: ['ollama show "$$OLLAMA_MODEL" >/dev/null 2>&1 || exec ollama pull "$$OLLAMA_MODEL"']
 
   demo:
-    image: ghcr.io/vibak-mutant/vedasila-demo:1.0.0
+    image: ghcr.io/vibak-mutant/vedasila-demo:1.1.0
     depends_on:
       credentials:
         condition: service_completed_successfully
@@ -62,7 +61,7 @@ services:
       retries: 15
 
   vedasila:
-    image: ghcr.io/vibak-mutant/vedasila:1.0.0
+    image: ghcr.io/vibak-mutant/vedasila:1.1.0
     depends_on:
       credentials:
         condition: service_completed_successfully
@@ -78,8 +77,14 @@ services:
       MCP_HOST: 0.0.0.0
       MCP_PORT: "8000"
       VEDASILA_WEB: "true"
+      # Empty keeps the sign-in for 12h and creates a cookie key per process.
+      VEDASILA_WEB_SESSION_TTL: ${VEDASILA_WEB_SESSION_TTL:-}
+      VEDASILA_WEB_SESSION_KEY: ${VEDASILA_WEB_SESSION_KEY:-}
+      VEDASILA_WEB_TRUSTED_PROXIES: ${VEDASILA_WEB_TRUSTED_PROXIES:-}
       REPOS_CONFIG: ${REPOS_CONFIG:-}
-      GIT_CACHE_DIR: /cache
+      MCP_ENABLE_WRITES: ${MCP_ENABLE_WRITES:-false}
+      VEDASILA_COMMIT_AUTHOR_NAME: ${VEDASILA_COMMIT_AUTHOR_NAME:-}
+      VEDASILA_COMMIT_AUTHOR_EMAIL: ${VEDASILA_COMMIT_AUTHOR_EMAIL:-}
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: http.https://demo:8443/.sslCAInfo
       GIT_CONFIG_VALUE_0: /trust/demo.pem
@@ -92,8 +97,9 @@ services:
       - database-key:/run/database:ro
       - api-key:/run/api:ro
       - trust:/trust:ro
-      - git-cache:/cache
     entrypoint: ["/bin/sh", "/start.sh"]
+    # With editing enabled a stop waits up to 75s for writes in flight.
+    stop_grace_period: 90s
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/readyz"]
       interval: 10s
@@ -103,7 +109,6 @@ services:
 volumes:
   postgres:
   models:
-  git-cache:
   trust:
   database-key:
   api-key:

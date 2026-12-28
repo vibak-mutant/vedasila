@@ -5,14 +5,12 @@ import (
 	"crypto/sha1"
 	"encoding/json"
 	"fmt"
-	glclient "github.com/vibak-mutant/vedasila/internal/gitlab"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
+	"github.com/vibak-mutant/vedasila/internal/markdown"
 	"github.com/vibak-mutant/vedasila/internal/store"
 )
 
@@ -37,19 +35,10 @@ func TestEvidenceFollowsWinningChunk(t *testing.T) {
 func TestRevisionPinnedSection(t *testing.T) {
 	const body = "# Manual\n\n## Search\n\nExact detail.\n\n## Other\n\nDeleted detail."
 	rev := fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(body), body))))
-	f := &fakeGitLab{content: body, exists: true}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/files/docs/guide.md/raw") {
-			http.NotFound(w, r)
-			return
-		}
-		f.ServeHTTP(w, r)
-	}))
-	defer srv.Close()
-	gl := glclient.New(srv.URL, "test")
 	repo := testRepo
 	repo.Path = "docs"
-	idx := indexer.New(nil, nil, gl, []indexer.RepoConfig{repo})
+	f := newRepoFixture(t, repo, map[string]string{"docs/guide.md": body})
+	idx := f.idx
 	results := []fusionResult{{Repo: testRepo.Name, Path: "docs/guide.md", Source: "chunk", Text: "Exact detail.", Revision: rev}, {Repo: testRepo.Name, Path: "docs/guide.md", Source: "heading", Text: "# Manual / ## Other"}}
 	result := formatSearchResults(context.Background(), idx, corpusFilter(idx, "", store.ScopeAll), results, false)
 	cited := result.StructuredContent.(map[string]any)["results"].([]searchCitation)
@@ -81,16 +70,17 @@ func TestRevisionPinnedSection(t *testing.T) {
 	if err != nil || got.IsError || !strings.Contains(got.Content[0].(mcp.TextContent).Text, "## Search") || strings.Contains(got.Content[0].(mcp.TextContent).Text, "Deleted detail.") {
 		t.Fatal(got, err)
 	}
-	f.mu.Lock()
-	f.content = strings.Replace(body, "Exact detail.", "New detail.", 1)
-	f.mu.Unlock()
+	f.foreignCommit("docs/guide.md", strings.Replace(body, "Exact detail.", "New detail.", 1))
+	f.freshClone()
 	got, err = read(t.Context(), req)
 	if err != nil || !got.IsError {
 		t.Fatal("accepted changed revision", got, err)
 	}
-	f.mu.Lock()
-	f.exists = false
-	f.mu.Unlock()
+	f.sync()
+	f.run(f.author, "rm", "-q", "docs/guide.md")
+	f.run(f.author, "commit", "-qm", "remove")
+	f.run(f.author, "push", "-q", "origin", "HEAD:main")
+	f.freshClone()
 	got, err = read(t.Context(), req)
 	if err != nil || !got.IsError {
 		t.Fatal("accepted deleted source", got, err)
@@ -105,7 +95,7 @@ func TestExcerptBoundaries(t *testing.T) {
 	}{
 		{"body one", "# Top / ## First", false}, {"body one\n## Second", "# Top", false}, {"common", "", true}, {"preamble", "", false}, {"absent", "", true},
 	} {
-		path, err := excerptHeading(doc, tt.excerpt)
+		path, err := markdown.ExcerptHeading(doc, tt.excerpt)
 		if path != tt.path || (err != nil) != tt.ambiguous {
 			t.Errorf("%q -> %q %v", tt.excerpt, path, err)
 		}
@@ -115,8 +105,9 @@ func TestExcerptBoundaries(t *testing.T) {
 func TestReadIndexedCodePassage(t *testing.T) {
 	const body = "package sample\n"
 	const excerpt = "# File: main.go\n\npackage sample"
-	_, gl := newFake(t, body)
-	idx := indexer.New(nil, nil, gl, []indexer.RepoConfig{testRepo})
+	// The cited revision is a SHA-256 blob ID.
+	t.Setenv("GIT_DEFAULT_HASH", "sha256")
+	idx := newDocFixture(t, map[string]string{"main.go": body}).idx
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"filename": "main.go", "excerpt": excerpt, "expected_revision": indexer.GitBlobID([]byte(body), 64)}
 	got, err := readSectionHandler(indexedParent{}, idx)(t.Context(), req)

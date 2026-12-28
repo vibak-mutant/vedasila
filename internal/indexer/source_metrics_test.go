@@ -2,9 +2,7 @@ package indexer
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,8 +15,8 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/vibak-mutant/vedasila/internal/atlas"
-	"github.com/vibak-mutant/vedasila/internal/gitlab"
 	"github.com/vibak-mutant/vedasila/internal/metrics"
+	"github.com/vibak-mutant/vedasila/internal/sourcetree"
 	"github.com/vibak-mutant/vedasila/internal/store"
 	"github.com/vibak-mutant/vedasila/migrations"
 )
@@ -72,50 +70,22 @@ func cleanSourceMetrics(t *testing.T, repo string) {
 	t.Cleanup(func() {
 		metrics.SourceSnapshots.Delete(repo)
 		metrics.SourcePollErrors.DeleteLabelValues(repo)
+		metrics.SourceOversizedFiles.DeleteLabelValues(repo)
 		metrics.SourcePollDuration.DeletePartialMatch(prometheus.Labels{"repo": repo})
 		metrics.SourceHeadingErrors.DeletePartialMatch(prometheus.Labels{"repo": repo})
 	})
 }
 
-func TestSourceMetricsGitLab(t *testing.T) {
-	var mode atomic.Int32
-	const (
-		available = iota
-		unavailable
-		missing
-		empty
-		changedOrder
-	)
-	files := []gitlab.TreeEntry{
-		{Path: "page.md", Name: "page.md", ID: GitBlobID([]byte("# Page\nbody"), 40), Type: "blob"},
-		{Path: "empty.md", Name: "empty.md", ID: GitBlobID(nil, 40), Type: "blob"},
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/raw") {
-			if strings.Contains(r.URL.Path, "page.md/") {
-				fmt.Fprint(w, "# Page\nbody")
-			}
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch mode.Load() {
-		case unavailable:
-			http.Error(w, "simulated upstream failure", http.StatusServiceUnavailable)
-		case missing:
-			http.NotFound(w, r)
-		case empty:
-			fmt.Fprint(w, "[]")
-		case changedOrder:
-			json.NewEncoder(w).Encode([]gitlab.TreeEntry{files[1], files[0]})
-		case available:
-			json.NewEncoder(w).Encode(files)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	repo := RepoConfig{Name: t.Name(), Project: "g/project", Branch: "main", Extensions: []string{".md"}}
+func TestSourceMetricsGit(t *testing.T) {
+	g := newGitFixture(t)
+	g.write("page.md", "# Page\nbody")
+	g.write("empty.md", "")
+	g.git("add", "-A")
+	g.git("commit", "-qm", "first")
+	repo := RepoConfig{Name: t.Name(), SourceType: "git", URL: "ssh://git@fixture.example/repo", Branch: "main", Extensions: []string{".md"}}
 	cleanSourceMetrics(t, repo.Name)
 	st := store.NewMemoryStore()
-	idx := newTestIndexer(st, gitLabClient{gitlab.New(srv.URL, "")}, &fakeEmbedder{}, repo)
+	idx := newTestIndexer(st, nil, &fakeEmbedder{}, repo)
 	idx.initializeSourceMetrics()
 	if sourceSample(t, lastSuccessMetric, repo.Name, "", "") != nil || sourceSample(t, lastChangeMetric, repo.Name, "", "") != nil {
 		t.Fatal("unread history was exposed as zero")
@@ -135,14 +105,15 @@ func TestSourceMetricsGitLab(t *testing.T) {
 	if first == 0 || sourceGauge(t, lastChangeMetric, repo.Name) != 0 || sourceGauge(t, corpusMetric, repo.Name) != 2 {
 		t.Fatal("first poll did not establish a corpus baseline without change history")
 	}
-	mode.Store(changedOrder)
+	// A commit outside the selection leaves the corpus as it was.
+	g.commit("notes.txt", "not selected")
 	second := run(false)
 	last := run(true)
 	if second <= first || last <= second || sourceGauge(t, lastChangeMetric, repo.Name) != 0 {
 		t.Fatal("unchanged or forced poll failed to advance only the success time")
 	}
-	for _, failure := range []int32{unavailable, missing} {
-		mode.Store(failure)
+	failed := func() {
+		t.Helper()
 		if r := idx.IndexRepo(t.Context(), repo, false); r.Err == nil {
 			t.Fatal("unavailable source reported a successful check")
 		}
@@ -150,7 +121,15 @@ func TestSourceMetricsGitLab(t *testing.T) {
 			t.Fatal("failed poll changed the confirmed source state")
 		}
 	}
-	mode.Store(empty)
+	g.setOffline(true)
+	failed()
+	g.setOffline(false)
+	// The configured branch is gone from the remote.
+	g.git("branch", "-m", "main", "moved")
+	failed()
+	g.git("branch", "-m", "moved", "main")
+	g.git("rm", "-q", "page.md", "empty.md")
+	g.git("commit", "-qm", "empty")
 	last = run(false)
 	if sourceGauge(t, corpusMetric, repo.Name) != 0 || sourceGauge(t, lastChangeMetric, repo.Name) != last {
 		t.Fatal("successful removal of all paths did not confirm an empty, changed corpus")
@@ -231,7 +210,7 @@ func TestSourceMetricsOnlyConfiguredSources(t *testing.T) {
 func TestPgSourceMetricsRollingRestartAndRollback(t *testing.T) {
 	pg, count, exec := newPgIndexerFixture(t)
 	ctx := t.Context()
-	repo := RepoConfig{Name: t.Name()}
+	repo := RepoConfig{Name: t.Name(), SourceType: memorySourceType}
 	cleanSourceMetrics(t, repo.Name)
 	tree := newFakeTree(map[string]fakeFile{"one.md": gitTestFile("# One\nbody")})
 	idx := newTestIndexer(pg, tree, &fakeEmbedder{}, repo)
@@ -301,7 +280,7 @@ func TestPgSourceMetricsRollingRestartAndRollback(t *testing.T) {
 	if state, err := pg.ReadSourcePoll(ctx, repo.Name); err != nil || !state.LastSuccess.IsZero() {
 		t.Fatalf("migration should recreate empty status history: %+v, %v", state, err)
 	}
-	idx.gitlab = failedSourceTree{tree}
+	useFiles(idx, failedSourceTree{tree})
 	if r := idx.IndexRepo(ctx, repo, false); r.Err == nil {
 		t.Fatal("source outage should not confirm the new history")
 	}
@@ -310,33 +289,33 @@ func TestPgSourceMetricsRollingRestartAndRollback(t *testing.T) {
 		sourceSample(t, corpusMetric, repo.Name, "", "") != nil {
 		t.Fatal("empty history after down/up did not clear the old snapshot")
 	}
-	idx.gitlab = tree
+	useFiles(idx, tree)
 	run()
 	if sourceGauge(t, lastSuccessMetric, repo.Name) <= last || sourceGauge(t, lastChangeMetric, repo.Name) != 0 || sourceGauge(t, corpusMetric, repo.Name) != 1 {
 		t.Fatal("new baseline after down/up kept stale change history")
 	}
 }
 
-type failedSourceTree struct{ treeSource }
+type failedSourceTree struct{ *fakeTree }
 
-func (failedSourceTree) ListTree(context.Context, string, string, string, []string, []string) ([]gitlab.TreeEntry, error) {
+func (failedSourceTree) list(context.Context, RepoConfig) ([]sourcetree.Entry, error) {
 	return nil, errors.New("test source unavailable")
 }
 
 type cancelAfterSourceRead struct {
-	treeSource
+	*fakeTree
 	cancel context.CancelFunc
 }
 
-func (f cancelAfterSourceRead) ListTree(ctx context.Context, project, ref, path string, extensions, excludes []string) ([]gitlab.TreeEntry, error) {
-	entries, err := f.treeSource.ListTree(ctx, project, ref, path, extensions, excludes)
+func (f cancelAfterSourceRead) list(ctx context.Context, r RepoConfig) ([]sourcetree.Entry, error) {
+	entries, err := f.fakeTree.list(ctx, r)
 	f.cancel()
 	return entries, err
 }
 
 func TestSourceMetricsCanceledBeforeConfirmation(t *testing.T) {
 	st := store.NewMemoryStore()
-	repo := RepoConfig{Name: t.Name()}
+	repo := RepoConfig{Name: t.Name(), SourceType: memorySourceType}
 	cleanSourceMetrics(t, repo.Name)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -376,7 +355,7 @@ func TestSourceMetricsCancellationAroundConfirmation(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			st := store.NewMemoryStore()
-			repo := RepoConfig{Name: t.Name()}
+			repo := RepoConfig{Name: t.Name(), SourceType: memorySourceType}
 			cleanSourceMetrics(t, repo.Name)
 			parent, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -433,7 +412,7 @@ func (s *sourcePollRecordHooks) TryLockSourcePoll(ctx context.Context, repo stri
 
 func TestPgSourceMetricsConfirmationAcrossReset(t *testing.T) {
 	pg, _, exec := newPgIndexerFixture(t)
-	repo := RepoConfig{Name: t.Name()}
+	repo := RepoConfig{Name: t.Name(), SourceType: memorySourceType}
 	cleanSourceMetrics(t, repo.Name)
 	tree := newFakeTree(map[string]fakeFile{"one.md": gitTestFile("# One\nbody")})
 	st := &sourcePollRecordHooks{PgvectorStore: pg}
@@ -475,7 +454,7 @@ func resetSourcePollHistory(t *testing.T, exec func(string), check func(string))
 func TestPgSourceMetricsLateFirstConfirmationAfterReset(t *testing.T) {
 	pg, count, exec := newPgIndexerFixture(t)
 	ctx := t.Context()
-	repo := RepoConfig{Name: t.Name()}
+	repo := RepoConfig{Name: t.Name(), SourceType: memorySourceType}
 	cleanSourceMetrics(t, repo.Name)
 	tree := newFakeTree(map[string]fakeFile{"one.md": gitTestFile("# One\nbody")})
 	st := &sourcePollRecordHooks{PgvectorStore: pg}
@@ -513,7 +492,7 @@ func TestPgSourceMetricsLateFirstConfirmationAfterReset(t *testing.T) {
 func TestPgSourceMetricsHistorySurvivesIndexClear(t *testing.T) {
 	pg, count, _ := newPgIndexerFixture(t)
 	ctx := t.Context()
-	repo := RepoConfig{Name: t.Name()}
+	repo := RepoConfig{Name: t.Name(), SourceType: memorySourceType}
 	cleanSourceMetrics(t, repo.Name)
 	tree := newFakeTree(map[string]fakeFile{"one.md": gitTestFile("# One\nbody")})
 	idx := newTestIndexer(pg, tree, &fakeEmbedder{}, repo)
@@ -546,7 +525,7 @@ func TestPgSourceMetricsHistorySurvivesIndexClear(t *testing.T) {
 }
 
 func TestSourceMetricsUnknownCommit(t *testing.T) {
-	repo := RepoConfig{Name: t.Name()}
+	repo := RepoConfig{Name: t.Name(), SourceType: memorySourceType}
 	cleanSourceMetrics(t, repo.Name)
 	idx := newTestIndexer(store.NewMemoryStore(), nil, nil, repo)
 	idx.initializeSourceMetrics()
@@ -567,7 +546,7 @@ func TestSourceMetricsUnknownCommit(t *testing.T) {
 func TestPgSourcePollReportsConfirmationFailure(t *testing.T) {
 	pg, count, exec := newPgIndexerFixture(t)
 	ctx := t.Context()
-	repo := RepoConfig{Name: t.Name()}
+	repo := RepoConfig{Name: t.Name(), SourceType: memorySourceType}
 	cleanSourceMetrics(t, repo.Name)
 	tree := newFakeTree(map[string]fakeFile{"one.md": gitTestFile("# One\nbody")})
 	idx := newTestIndexer(pg, tree, &fakeEmbedder{}, repo)
@@ -615,7 +594,7 @@ func TestPgSourceHeadingDeletionMetrics(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pg, count, exec := newPgIndexerFixture(t)
 			ctx := t.Context()
-			repo := RepoConfig{Name: "source-heading-" + name}
+			repo := RepoConfig{Name: "source-heading-" + name, SourceType: memorySourceType}
 			cleanSourceMetrics(t, repo.Name)
 			tree := newFakeTree(map[string]fakeFile{"one.md": gitTestFile("# One\nbody")})
 			idx := newTestIndexer(pg, tree, &fakeEmbedder{}, repo)

@@ -45,6 +45,9 @@ type SearchFilter struct {
 	// Prefixes restricts results to the current indexed directory per repository.
 	// Values are clean repository-relative paths without a trailing slash.
 	Prefixes map[string]string
+
+	// bindings holds what PinSources set. The store adds it to each query.
+	bindings []SourceBinding
 }
 
 func (f SearchFilter) Category(repo, path string) SearchScope {
@@ -108,6 +111,9 @@ func (f SearchFilter) predicate(args ...any) (string, []any) {
 	}
 	if repos := f.SearchRepos(); repos != nil {
 		conditions = " AND repo = ANY(" + bind(repos) + "::text[])"
+	}
+	if f.bindings != nil {
+		conditions += boundRepos(bind(f.bindings))
 	}
 	// A changed source directory can leave rows from a previous poll in the index.
 	for repo, dir := range f.Prefixes {

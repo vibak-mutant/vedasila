@@ -275,6 +275,53 @@ func TestMiddlewareOAuth(t *testing.T) {
 	}
 }
 
+// A shared key from before personal keys may hold their prefix further in.
+func TestMiddlewareLegacyKeyWithPersonalPrefixInside(t *testing.T) {
+	const legacy = "synthetic-" + personalToken
+	f := newJWTFixture(t)
+	bearer := "Bearer " + f.signRS256(t, f.claims())
+	cfg := f.auth.cfg
+	defer func() { f.auth.cfg = cfg }()
+	for name, tc := range map[string]struct {
+		keys    []string
+		bearer  string
+		status  int
+		actor   string
+		checked bool
+	}{
+		"alone":                        {keys: []string{legacy}, status: 200, actor: ActorLegacyAPIKey},
+		"beside a bearer":              {keys: []string{legacy}, bearer: bearer, status: 200, actor: ActorLegacyAPIKey},
+		"another value":                {keys: []string{legacy + "x"}, status: 401},
+		"before a personal key":        {keys: []string{legacy, personalToken}, status: 400},
+		"after a personal key":         {keys: []string{personalToken, legacy}, status: 400},
+		"before a padded personal key": {keys: []string{legacy, " " + personalToken}, status: 400},
+		"joined by a comma":            {keys: []string{legacy + "," + personalToken}, status: 401, checked: true},
+		"joined by a space":            {keys: []string{legacy + " " + personalToken}, status: 401, checked: true},
+		"joined, beside a bearer":      {keys: []string{legacy + ", " + personalToken}, bearer: bearer, status: 400},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keys := &fakePersonalKeys{}
+			f.auth.cfg.LegacyAPIKey, f.auth.cfg.PersonalKeys = legacy, keys
+			actor := ""
+			handler := f.auth.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				actor = ActorFromContext(r.Context())
+			}))
+			r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			for _, key := range tc.keys {
+				r.Header.Add("X-Api-Key", key)
+			}
+			if tc.bearer != "" {
+				r.Header.Set("Authorization", tc.bearer)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.status || actor != tc.actor || (keys.calls == 1) != tc.checked {
+				t.Errorf("status %d, actor %q, %d checks", w.Code, actor, keys.calls)
+			}
+		})
+	}
+}
+
 func TestClaimsFromContext(t *testing.T) {
 	f := newJWTFixture(t)
 	var got *Claims

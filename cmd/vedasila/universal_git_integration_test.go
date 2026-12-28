@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,9 @@ import (
 // HTTPS endpoint is given to the application.
 type httpsGitFixture struct {
 	work, bare, url, ca string
+	// heldURL serves the same repository once hold, if set, has returned.
+	heldURL string
+	hold    atomic.Pointer[func(context.Context)]
 }
 
 func gitFixtureCommand(t *testing.T, work string, args ...string) string {
@@ -47,9 +51,18 @@ func newHTTPSGitFixture(t *testing.T) *httpsGitFixture {
 	gitFixtureCommand(t, dir, "init", "--bare", "-b", "main", g.bare)
 	gitFixtureCommand(t, dir, "init", "-b", "main", g.work)
 	backend := filepath.Join(gitFixtureCommand(t, dir, "--exec-path"), "git-http-backend")
-	gateway := httptest.NewTLSServer(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}})
+	git := &cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}}
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rest, held := strings.CutPrefix(r.URL.Path, "/held"); held {
+			if hold := g.hold.Load(); hold != nil {
+				(*hold)(r.Context())
+			}
+			r.URL.Path, r.URL.RawPath = rest, ""
+		}
+		git.ServeHTTP(w, r)
+	}))
 	t.Cleanup(gateway.Close)
-	g.url = gateway.URL + "/handbook.git"
+	g.url, g.heldURL = gateway.URL+"/handbook.git", gateway.URL+"/held/handbook.git"
 	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: gateway.Certificate().Raw})
 	if err := os.WriteFile(g.ca, data, 0600); err != nil {
 		t.Fatal(err)
@@ -253,6 +266,17 @@ FROM chunks WHERE repo=$1 AND path=$2`, repo, path, revision).Scan(&files, &matc
 		readPinned(ref, body)
 		return ref
 	}
+	readStale := func(ref map[string]any) {
+		t.Helper()
+		r := call("read_section", ref)
+		if !r.IsError || len(r.Content) != 1 {
+			t.Fatalf("stale reference accepted for %s: %+v", ref["repo"], r)
+		}
+		text := r.Content[0].(mcp.TextContent).Text
+		if !strings.Contains(text, "stale reference") || strings.Contains(text, "divisions") {
+			t.Fatalf("stale reference answered with %q", text)
+		}
+	}
 	old := pinned("handbook", first)
 	pinned("archive", alternate)
 	for k, v := range map[string]string{"repo": "archive", "filename": "docs/packing.md"} {
@@ -267,12 +291,12 @@ FROM chunks WHERE repo=$1 AND path=$2`, repo, path, revision).Scan(&files, &matc
 	git.commit(t, "main")
 	updatedPoll := waitRevision("handbook", demoBlob(updated), originalPoll)
 	current := pinned("handbook", updated)
-	readPinned(old, first)
+	readStale(old)
 	gitFixtureCommand(t, git.work, "rm", path)
 	git.commit(t, "main")
 	waitRevision("handbook", "", updatedPoll)
-	readPinned(old, first)
-	readPinned(current, updated)
+	readStale(old)
+	readStale(current)
 	if !call("get_document", map[string]any{"repo": "handbook", "filename": "guide.md"}).IsError {
 		t.Fatal("deleted file still readable")
 	}
@@ -280,5 +304,5 @@ FROM chunks WHERE repo=$1 AND path=$2`, repo, path, revision).Scan(&files, &matc
 		t.Fatal("deleted file still searchable")
 	}
 	pinned("archive", alternate)
-	t.Logf("pgvector %s; two HTTPS Git branches, revision-pinned reads, changed and deleted paths, reader write refusal", ext)
+	t.Logf("pgvector %s; two HTTPS Git branches, stale reference refusal for changed and deleted paths, reader write refusal", ext)
 }

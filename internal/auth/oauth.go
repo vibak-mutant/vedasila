@@ -21,6 +21,9 @@ import (
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/vibak-mutant/vedasila/internal/metrics"
+	"github.com/vibak-mutant/vedasila/internal/personalkey"
 )
 
 const (
@@ -60,6 +63,14 @@ type Config struct {
 	LegacyAPIKey      string   // fallback x-api-key; empty disables fallback
 	ResourceURL       string   // canonical resource identifier for RFC 9728 metadata
 	AuthorizationSrvs []string // authorization_servers list for RFC 9728
+	// PersonalKeys checks the keys which readers made for themselves. It needs
+	// Enabled. Nil gives such a key no meaning of its own.
+	PersonalKeys PersonalKeys
+}
+
+// PersonalKeys accepts a personal key or returns an error of that package.
+type PersonalKeys interface {
+	Authenticate(ctx context.Context, token string) (*personalkey.Principal, error)
 }
 
 // Authenticator holds runtime state (JWKS cache + metadata proxy cache).
@@ -127,6 +138,11 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	apiKeyBytes := []byte(a.cfg.LegacyAPIKey)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.cfg.PersonalKeys != nil && personalkey.Claimed(r.Header.Values("X-Api-Key")...) {
+			a.personalKey(w, r, next)
+			return
+		}
+
 		// Service accounts can authenticate with the legacy API key.
 		if provided := r.Header.Get("x-api-key"); provided != "" && len(apiKeyBytes) > 0 {
 			if subtle.ConstantTimeCompare([]byte(provided), apiKeyBytes) == 1 {
@@ -157,20 +173,48 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 		}
 		raw = strings.TrimSpace(raw)
 
-		claims, err := a.validate(raw)
-		if err != nil {
-			a.unauthorized(w, r, "invalid bearer token", "invalid_token")
+		claims, err := a.Authorize(raw)
+		if errors.Is(err, ErrInsufficientScope) {
+			a.forbidden(w, r, "insufficient_scope")
 			return
 		}
-
-		if len(a.cfg.RequiredScopes) > 0 && !hasAllScopes(claims, a.cfg.RequiredScopes) {
-			a.forbidden(w, r, "insufficient_scope")
+		if err != nil {
+			a.unauthorized(w, r, "invalid bearer token", "invalid_token")
 			return
 		}
 
 		ctx := context.WithValue(r.Context(), claimsContextKey{}, claims)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// personalKey answers a request which carries a personal key. That key decides
+// alone: no other credential widens it, and it never falls back to one.
+func (a *Authenticator) personalKey(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	refuse := func(status int, code string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `{"error":%q}`, code)
+	}
+	keys := r.Header.Values("X-Api-Key")
+	if len(keys) > 1 || len(r.Header.Values("Authorization")) > 0 {
+		metrics.PersonalKeyChecks.WithLabelValues("conflict").Inc()
+		slog.WarnContext(r.Context(), "personal key beside another credential refused")
+		refuse(http.StatusBadRequest, "conflicting_credentials")
+		return
+	}
+	principal, err := a.cfg.PersonalKeys.Authenticate(r.Context(), keys[0])
+	if errors.Is(err, personalkey.ErrUnavailable) {
+		w.Header().Set("Retry-After", "5")
+		refuse(http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if err != nil {
+		a.unauthorized(w, r, "personal key refused", "invalid_token")
+		return
+	}
+	ctx := context.WithValue(personalkey.NewContext(r.Context(), principal), actorContextKey{}, "personal-key:"+principal.KeyID)
+	next.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // Claims are the JWT claims the middleware validates and attaches to the
@@ -181,6 +225,27 @@ type Claims struct {
 	PreferredUsername string   `json:"preferred_username,omitempty"`
 	Email             string   `json:"email,omitempty"`
 	Groups            []string `json:"groups,omitempty"`
+}
+
+// ErrInsufficientScope refuses a valid token which lacks a required scope.
+var ErrInsufficientScope = errors.New("insufficient scope")
+
+// Authorize applies the rules of the MCP endpoint to an access token: issuer,
+// signature, audience, lifetime and required scopes. The sign-in of the web
+// interface uses it too, so that it cannot admit anybody /mcp would refuse. An
+// error can quote claims and must not be logged.
+func (a *Authenticator) Authorize(raw string) (*Claims, error) {
+	if !a.cfg.Enabled {
+		return nil, errors.New("oauth is not enabled")
+	}
+	claims, err := a.validate(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !hasAllScopes(claims, a.cfg.RequiredScopes) {
+		return nil, ErrInsufficientScope
+	}
+	return claims, nil
 }
 
 func (a *Authenticator) validate(raw string) (*Claims, error) {
@@ -237,7 +302,7 @@ func ClaimsFromContext(ctx context.Context) (*Claims, bool) {
 //  1. preferred_username claim (e.g. "demo-editor") from OAuth JWT
 //  2. email claim
 //  3. sub claim
-//  4. explicit actor string set by the x-api-key branch
+//  4. explicit actor string set by the x-api-key branch or a personal key
 //  5. "anonymous" (auth disabled / no credentials)
 //
 // Used by write-path handlers to log and attribute mutations.

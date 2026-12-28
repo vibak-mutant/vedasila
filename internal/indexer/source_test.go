@@ -2,32 +2,27 @@ package indexer
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/vibak-mutant/vedasila/internal/atlas"
-	"github.com/vibak-mutant/vedasila/internal/gitlab"
 	"github.com/vibak-mutant/vedasila/internal/sourcetree"
 	"github.com/vibak-mutant/vedasila/internal/store"
 )
 
-// This provider has no GitLab client, Git cache or snapshot implementation.
+// This provider has no Git cache or snapshot implementation.
 // Only registration is specific to the fixture.
 func TestAdditionalFileSource(t *testing.T) {
 	ctx := t.Context()
 	r := RepoConfig{Name: "handbook", SourceType: "fixture", Path: "docs", Exclude: []string{"docs/private"}}
 	pg, _, _ := newPgIndexerFixture(t)
 	emb := &fakeEmbedder{}
-	idx := New(nil, pg, nil, []RepoConfig{r})
+	idx := New(nil, pg, []RepoConfig{r})
 	idx.embedder = emb
 	if res := idx.IndexRepo(ctx, r, false); res.Err == nil {
-		t.Fatal("unregistered source fell back to GitLab")
+		t.Fatal("unregistered source read another source")
 	}
 	var partial error
 	var entries []sourcetree.Entry
@@ -117,78 +112,6 @@ func TestAdditionalFileSource(t *testing.T) {
 	}
 }
 
-func TestGitLabSourceReadAndSync(t *testing.T) {
-	ctx := t.Context()
-	const name = "manual.go"
-	const commit = "1111111111111111111111111111111111111111"
-	var state atomic.Value
-	state.Store("package first")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		body := state.Load().(string)
-		if body == "offline" {
-			http.NotFound(w, req)
-			return
-		}
-		if strings.HasSuffix(req.URL.Path, "/tree") {
-			list := []sourcetree.Entry{}
-			if body != "deleted" {
-				id := GitBlobID([]byte(body), 40)
-				if body == "race" {
-					id = GitBlobID([]byte("previous"), 40)
-				}
-				list = append(list, sourcetree.Entry{ID: id, Path: name, Type: "blob"})
-			}
-			json.NewEncoder(w).Encode(list)
-			return
-		}
-		if body == "deleted" {
-			http.NotFound(w, req)
-			return
-		}
-		w.Header().Set("X-Gitlab-Last-Commit-Id", commit)
-		w.Write([]byte(body))
-	}))
-	defer server.Close()
-	idx := New(nil, store.NewMemoryStore(), gitlab.New(server.URL, "fixture"), []RepoConfig{testRepo})
-	idx.embedder = &fakeEmbedder{}
-	poll := func(wantErr bool) {
-		t.Helper()
-		if res := idx.IndexRepo(ctx, testRepo, false); (res.Err != nil) != wantErr {
-			t.Fatalf("poll: %+v", res)
-		}
-	}
-	poll(false)
-	first := trackingOf(t, idx.store, testRepo.Name)[name]
-	doc, err := idx.ReadDocument(ctx, testRepo.Name, name, first)
-	if err != nil || doc.LastCommitID != commit || doc.Revision != first || doc.Revision == commit || string(doc.Content) != "package first" {
-		t.Fatalf("read: %+v %v", doc, err)
-	}
-	for _, bad := range []string{"offline", "race", strings.Repeat("x", sourcetree.MaxFileSize+1)} {
-		state.Store(bad)
-		poll(true)
-		if _, err := idx.ReadDocument(ctx, testRepo.Name, name, first); err == nil {
-			t.Fatal("stale read succeeded")
-		}
-		if trackingOf(t, idx.store, testRepo.Name)[name] != first {
-			t.Fatal("failed refresh replaced last good version")
-		}
-	}
-	preview, err := idx.ReadDocument(ctx, testRepo.Name, name, "")
-	if err != nil || !preview.Truncated || preview.Revision != "" || preview.LastCommitID != "" {
-		t.Fatal("unsafe preview")
-	}
-	state.Store("package second")
-	poll(false)
-	if _, err := idx.ReadDocument(ctx, testRepo.Name, name, first); err == nil {
-		t.Fatal("old blob silently substituted")
-	}
-	state.Store("deleted")
-	poll(false)
-	if len(trackingOf(t, idx.store, testRepo.Name)) != 0 {
-		t.Fatal("deleted file retained")
-	}
-}
-
 func TestPgPublishedRevisionOverridesLocalTTL(t *testing.T) {
 	pg, _, _ := newPgIndexerFixture(t)
 	r := RepoConfig{Name: "atlas", SourceType: "atlas_api", APIURL: "https://atlas.example", Interval: "1h"}
@@ -233,7 +156,7 @@ func TestSnapshotRevisionRead(t *testing.T) {
 		}
 		current := trackingOf(t, idx.store, r.Name)[atlasCard]
 		doc, err := idx.ReadDocument(ctx, r.Name, atlasCard, current)
-		if err != nil || current == "" || doc.Revision != current || doc.LastCommitID != "" {
+		if err != nil || current == "" || doc.Revision != current {
 			t.Fatalf("revision %q: %v", current, err)
 		}
 		if phase == "short" {

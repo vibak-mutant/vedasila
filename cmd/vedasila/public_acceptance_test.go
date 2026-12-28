@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -57,60 +56,9 @@ func acceptanceDB(t *testing.T) string {
 	return ""
 }
 
-type demoSource struct {
-	mu         sync.RWMutex
-	files      map[string]string
-	treeSeen   chan<- struct{}
-	treeResume <-chan struct{}
-}
-
-// GitLab's tree API returns the SHA-1 of the Git blob, including its header.
+// demoBlob returns the SHA-1 Git blob ID of a file, which covers its header.
 func demoBlob(body string) string {
 	return fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(body), body))))
-}
-
-func (d *demoSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	const root = "/api/v4/projects/example/handbook/repository/"
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case r.Method == http.MethodGet && r.URL.Path == root+"commits":
-		json.NewEncoder(w).Encode([]map[string]string{{"id": strings.Repeat("1", 40)}})
-	case r.Method == http.MethodGet && r.URL.Path == root+"tree":
-		if d.treeResume != nil {
-			select {
-			case d.treeSeen <- struct{}{}:
-			default:
-			}
-			select {
-			case <-d.treeResume:
-			case <-r.Context().Done():
-				return
-			}
-		}
-		var tree []map[string]string
-		for path, body := range d.files {
-			tree = append(tree, map[string]string{"id": demoBlob(body), "name": filepath.Base(path), "path": path, "type": "blob"})
-		}
-		sort.Slice(tree, func(i, j int) bool { return tree[i]["path"] < tree[j]["path"] })
-		json.NewEncoder(w).Encode(tree)
-	case strings.HasPrefix(r.URL.Path, root+"files/"):
-		path := strings.TrimPrefix(r.URL.Path, root+"files/")
-		path = strings.TrimSuffix(path, "/raw")
-		body, ok := d.files[path]
-		if !ok || (r.Method != http.MethodHead && (r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/raw"))) {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("X-Gitlab-Last-Commit-Id", strings.Repeat("1", 40))
-		w.Header().Set("Content-Type", "text/plain")
-		if r.Method == http.MethodGet {
-			fmt.Fprint(w, body)
-		}
-	default:
-		http.NotFound(w, r)
-	}
 }
 
 // A deterministic vocabulary allows the test to exercise vector search on a
@@ -162,7 +110,8 @@ func TestPublicSearchReadSection(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
-	source := &demoSource{files: make(map[string]string)}
+	git := newHTTPSGitFixture(t)
+	files := make(map[string]string)
 	docs, err := os.ReadDir("../../examples/demo-repo/docs")
 	if err != nil {
 		t.Fatal(err)
@@ -175,15 +124,18 @@ func TestPublicSearchReadSection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		source.files["docs/"+doc.Name()] = string(body)
+		files["docs/"+doc.Name()] = string(body)
+		git.put(t, "docs/"+doc.Name(), string(body))
 	}
-	git := httptest.NewServer(source)
-	defer git.Close()
+	git.commit(t, "main")
+	// The Atlas source of this test is unavailable.
+	atlas := httptest.NewServer(http.NotFoundHandler())
+	defer atlas.Close()
 	embedding := httptest.NewServer(http.HandlerFunc(demoEmbedding))
 	defer embedding.Close()
 	db := acceptanceDB(t)
 	apiKey := rand.Text()
-	launch := func(name string) (string, string) {
+	launch := func(name, url string) (string, string) {
 		t.Helper()
 		port := acceptancePort(t)
 		internal := acceptancePort(t)
@@ -191,10 +143,11 @@ func TestPublicSearchReadSection(t *testing.T) {
 			internal = acceptancePort(t)
 		}
 		process := exec.Command(binary)
-		process.Env = []string{"MCP_HOST=127.0.0.1", "MCP_PORT=" + port, "MCP_INTERNAL_PORT=" + internal, "MCP_API_KEY=" + apiKey, "DATABASE_URL=" + db, "GITLAB_URL=" + git.URL, "GITLAB_TOKEN=fixture", "OLLAMA_URL=" + embedding.URL, "OLLAMA_MODEL=demo", "EMBEDDING_DIM=4", "RERANK_ENABLED=false",
+		process.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_SSL_CAINFO=" + git.ca, "GIT_CACHE_DIR=" + filepath.Join(tmp, name),
+			"MCP_HOST=127.0.0.1", "MCP_PORT=" + port, "MCP_INTERNAL_PORT=" + internal, "MCP_API_KEY=" + apiKey, "DATABASE_URL=" + db, "OLLAMA_URL=" + embedding.URL, "OLLAMA_MODEL=demo", "EMBEDDING_DIM=4", "RERANK_ENABLED=false",
 			"MCP_PUBLIC_SEARCH_REPOS=handbook,atlas",
-			`REPOS_CONFIG=[{"name":"handbook","project":"example/handbook","branch":"main","extensions":[".md"],"interval":"300s"},` +
-				`{"name":"atlas","source_type":"atlas_api","api_url":"` + git.URL + `","interval":"300s"}]`}
+			`REPOS_CONFIG=[{"name":"handbook","url":"` + url + `","branch":"main","extensions":[".md"],"interval":"10s"},` +
+				`{"name":"atlas","source_type":"atlas_api","api_url":"` + atlas.URL + `","interval":"300s"}]`}
 		log, err := os.Create(filepath.Join(tmp, name+".log"))
 		if err != nil {
 			t.Fatal(err)
@@ -225,24 +178,32 @@ func TestPublicSearchReadSection(t *testing.T) {
 			}
 		}
 	}
-	origin, log := launch("outgoing")
+	origin, log := launch("outgoing", git.url)
 	waitReady(origin, log)
 
 	// The replacement sees the existing shared PostgreSQL index. Hold its
 	// source request open while checking both replicas through the real HTTP API.
-	treeSeen := make(chan struct{}, 1)
-	treeResume := make(chan struct{})
+	seen := make(chan struct{}, 1)
+	resume := make(chan struct{})
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(treeResume) }) }
+	release := func() { releaseOnce.Do(func() { close(resume) }) }
 	defer release()
-	source.mu.Lock()
-	source.treeSeen, source.treeResume = treeSeen, treeResume
-	source.mu.Unlock()
-	replacement, replacementLog := launch("incoming")
+	hold := func(ctx context.Context) {
+		select {
+		case seen <- struct{}{}:
+		default:
+		}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}
+	git.hold.Store(&hold)
+	replacement, replacementLog := launch("incoming", git.heldURL)
 	probe, stopProbe := context.WithTimeout(t.Context(), 15*time.Second)
 	defer stopProbe()
 	select {
-	case <-treeSeen:
+	case <-seen:
 	case <-probe.Done():
 		t.Fatal("replacement did not start source verification")
 	}
@@ -295,13 +256,13 @@ func TestPublicSearchReadSection(t *testing.T) {
 	}
 	defer conn.Close(context.Background())
 	var extension string
-	var files int
+	var indexed int
 	err = conn.QueryRow(t.Context(), `SELECT (SELECT extversion FROM pg_extension WHERE extname='vector'),
-		count(DISTINCT path) FROM chunks WHERE repo='handbook' AND vector_dims(embedding)=4`).Scan(&extension, &files)
-	if err != nil || extension == "" || files != len(source.files) {
-		t.Fatalf("pgvector=%q indexed files=%d: %v", extension, files, err)
+		count(DISTINCT path) FROM chunks WHERE repo='handbook' AND vector_dims(embedding)=4`).Scan(&extension, &indexed)
+	if err != nil || extension == "" || indexed != len(files) {
+		t.Fatalf("pgvector=%q indexed files=%d: %v", extension, indexed, err)
 	}
-	t.Logf("pgvector %s; %d source files indexed with 4-dimensional fixture embeddings", extension, files)
+	t.Logf("pgvector %s; %d source files indexed with 4-dimensional fixture embeddings", extension, indexed)
 	c, err := connectSmokeMCP(t.Context(), origin+"/mcp", apiKey, httpClient)
 	if err != nil {
 		t.Fatal(err)
@@ -319,9 +280,7 @@ func TestPublicSearchReadSection(t *testing.T) {
 	}
 	var pinned map[string]any
 	const target = "docs/calibration.md"
-	source.mu.RLock()
-	expected := source.files[target]
-	source.mu.RUnlock()
+	expected := files[target]
 	modes := []string{modeFast, modeAccurate}
 	calls := 0
 	for _, q := range readGoldenSet(t, "testdata/search_golden.json") {
@@ -348,10 +307,7 @@ func TestPublicSearchReadSection(t *testing.T) {
 			if !ok || path != "docs/"+q.Gold[0]+".md" || ref["repo"] != "handbook" || ref["root"] != true {
 				t.Fatalf("%s/%s incorrect reference: %+v", mode, q.Q, ref)
 			}
-			source.mu.RLock()
-			body := source.files[path]
-			source.mu.RUnlock()
-			revision := demoBlob(body)
+			revision := demoBlob(files[path])
 			if ref["expected_revision"] != revision {
 				t.Fatalf("%s/%s revision mismatch: %+v", mode, q.Q, ref)
 			}
@@ -372,11 +328,14 @@ func TestPublicSearchReadSection(t *testing.T) {
 	if !ok || !strings.HasSuffix(strings.TrimSpace(got.Text), strings.TrimSpace(expected)) {
 		t.Fatalf("read_section returned the wrong passage: %+v", r.Content)
 	}
-	source.mu.Lock()
-	source.files[target] = strings.Replace(expected, "seven divisions", "nine divisions", 1)
-	source.mu.Unlock()
+	git.put(t, target, strings.Replace(expected, "seven divisions", "nine divisions", 1))
+	git.commit(t, "main")
+	// The reference goes stale once a poll has brought the commit.
 	stale := call("read_section", pinned)
-	if !stale.IsError || len(stale.Content) != 1 || !strings.Contains(stale.Content[0].(mcp.TextContent).Text, "source revision changed") {
+	for deadline := time.Now().Add(35 * time.Second); !stale.IsError && time.Now().Before(deadline); stale = call("read_section", pinned) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !stale.IsError || len(stale.Content) != 1 || !strings.Contains(stale.Content[0].(mcp.TextContent).Text, "stale reference") {
 		t.Fatalf("stale read_section: %+v", stale)
 	}
 	t.Logf("%d real MCP searches matched their expected top result and Git blob revision; read_section returned the source text and rejected the changed revision", calls)

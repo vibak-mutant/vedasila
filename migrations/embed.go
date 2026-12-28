@@ -14,6 +14,24 @@ var initialUp string
 //go:embed 000001_initial.down.sql
 var InitialDown string
 
+// PersonalKeysUp creates the table of the personal access keys, and
+// PersonalKeysDown removes it.
+var (
+	//go:embed personal_keys.up.sql
+	PersonalKeysUp string
+	//go:embed personal_keys.down.sql
+	PersonalKeysDown string
+)
+
+// SourceBindingsUp creates the table which records whose data the index of a
+// source holds, and SourceBindingsDown removes it.
+var (
+	//go:embed source_bindings.up.sql
+	SourceBindingsUp string
+	//go:embed source_bindings.down.sql
+	SourceBindingsDown string
+)
+
 // InitialUp renders only the numeric dimension. PostgreSQL cannot bind a
 // parameter for the type modifier in vector(N).
 func InitialUp(dim int) (string, error) {

@@ -1,0 +1,147 @@
+# Interface strings only. Documents are shown as they are written.
+menu: Menu
+pages: Pages
+repositories: Repositories
+repository: Repository
+workspace: Workspace
+workspaces: Workspaces
+workspace_find: Find a workspace
+workspace_none: No workspace matches.
+workspace_choose: Choose a workspace
+workspace_catalogue: Workspace catalogue
+all_workspaces: All workspaces
+source: Source
+sources: Sources
+search_all_sources: All sources
+search_bad_workspace: There is no such workspace, or the source belongs to another one.
+search_choose_workspace: Choose a workspace to search in, or search all workspaces.
+other: Other
+corpus_research: Research
+corpus_archive: Archive
+breadcrumbs: Breadcrumbs
+on_this_page: On this page
+section_link: Link to this section
+user_api_key: API key
+user_oidc: Single sign-on
+sign_out: Sign out
+login_title: Sign in
+login_key: API key
+login_submit: Sign in
+login_invalid: The key is not valid.
+login_limited: Too many failed attempts. Try again in a minute.
+login_insecure: Sign-in needs HTTPS or a loopback address.
+login_cross_origin: The request came from another site and was refused.
+login_expired: Your session has ended. Sign in again.
+login_oidc: Sign in with single sign-on
+login_oidc_state: The sign-in was not completed. It took too long or was started at another address. Try again.
+login_oidc_failed: The identity provider did not confirm the sign-in. Try again.
+login_oidc_forbidden: Your account has no access to these documents.
+login_oidc_unavailable: The identity provider cannot be reached right now. Try again in a moment.
+login_oidc_cookies: Your browser holds too many cookies for this site, so single sign-on cannot start. Open a private window or clear the cookies of this site, then try again.
+login_unavailable: No sign-in method is configured for the web interface.
+profile: Profile
+profile_title: Personal access keys
+profile_no_account: Personal keys belong to an account of single sign-on. This session does not name one.
+key_intro: A personal key connects an MCP client on your behalf. The client sends it in the X-Api-Key header to /mcp. A key gives only the access chosen when it was created and stops working when your account loses access.
+key_sign_in_text: Keys are created with an active single sign-on session. Sign in to start one.
+key_sign_in: Sign in
+key_create_title: New key
+key_create: Create key
+key_name: Name
+key_name_example: Laptop, code editor
+key_days: Lifetime in days
+key_scopes: Access
+key_scope_search: Search
+key_scope_read: Reading
+key_scope_edit: Editing
+key_scopes_note: Search results also contain fragments of documents.
+key_edit_warning: "Warning: a client with this key can create, change and delete documents in Git. Search and reading are not included, select them separately."
+key_edit_workspaces: Editing covers the documents of all current and future workspaces.
+key_edit_unavailable: "Not available: your account is not allowed to edit documents with a personal key."
+key_edit_denied: No key was created. Your account is not allowed to edit documents with a personal key.
+key_edit_blocked: "does not work: editing is no longer allowed"
+key_new_title: Your new key
+key_new_text: Copy the key now and store it in a safe place. It is shown only once.
+key_copy: Copy
+key_copied: Copied
+copy_selected: Selected, now copy it
+mcp_url: MCP server address
+mcp_url_copy: Copy address
+key_list_title: Your keys
+key_none: You have no keys yet.
+key_created: Created
+key_last_used: Last used
+key_never: never
+key_expires: Expires
+key_state: State
+key_active: active
+key_expired: expired
+key_revoked: revoked
+key_revoke: Revoke
+key_revoke_text: Clients with this key lose access at once. This cannot be undone.
+key_revoke_confirm: Revoke key
+key_form_expired: The form belongs to an earlier session. Nothing was changed. Try again.
+key_session_ended: "No key was created: your single sign-on session could not be confirmed automatically. Sign in and send the form again."
+key_account_changed: "No key was created: the account or the session has changed. Sign in and send the form again."
+key_not_confirmed: This request for a key was not confirmed. It took too long or was already used. Check the list of your keys before you send the form again.
+key_confirming: Confirming your single sign-on session. The key appears in a moment.
+key_continue: Continue
+key_too_often: Too many attempts. Try again in a minute.
+key_invalid: No key was created. Give a name of one line, a lifetime within the limits and at least one kind of access.
+key_denied: No key was created. Your account may not use personal keys.
+key_limit: No key was created. You already have the largest allowed number of keys. Keys which do not work because editing is no longer allowed count too, until they expire or are revoked. To make room, revoke a key you do not need in the list below.
+key_repeated: This form has already created a key. A key cannot be shown again. If you did not save it, revoke it and create another one.
+key_not_found: There is no such key among yours.
+key_unavailable: Personal keys are not available right now. Try again in a moment.
+indexing_title: Indexing is in progress
+indexing_text: The first indexing of this repository has not finished yet. Reload the page in a little while.
+empty_title: The repository is empty
+empty_text: There is no document to show in this repository.
+unavailable_title: The repository is unavailable
+unavailable_text: The documents cannot be read right now. Try again after the next synchronization.
+busy_title: The page is not ready yet
+busy_text: The server is busy formatting documents. Reload the page in a moment.
+not_found_title: Page not found
+not_found_text: There is no such page. It may have been moved or deleted.
+home: Start page
+truncated: The file is too large and is shown only in part.
+binary: This file is not a text document.
+render_failed: The page cannot be formatted and is shown as source text.
+theme: Light or dark theme
+diagram_error: The diagram cannot be drawn. Its source is shown.
+tree_loading: Loading…
+tree_error: The folder could not be loaded. Close and open it again.
+search: Search
+search_placeholder: Search documents
+search_title: Search
+search_scope: Search area
+search_all_repos: All repositories
+scope_operational: Operational
+scope_research: Research
+scope_archive: Archive
+scope_all: All
+search_loading: Searching…
+search_none: Nothing found.
+search_failed: Search is not available right now. Try again in a moment.
+search_busy: Too many searches are running. Try again in a moment.
+search_too_long: The query is too long. Use at most {limit} characters.
+search_bad_scope: There is no such search area.
+search_fts: Embedding is unavailable. These results come from full-text search only.
+search_rerank: Reranking was unavailable. These results are ranked by the base hybrid search.
+source_stale: "The index of {repo} may be out of date: its last successful poll was {time}."
+source_unknown: It is not known how current the index of {repo} is.
+found_changed: This file has changed since it was indexed. The text which the search found may differ or be gone, so the page is shown from the top.
+found_unmatched: The found section could not be matched to this file, so the page is shown from the top.
+focus_mode: Reading without panels
+chapters: Section
+chapter_start: Beginning
+all_pages: All articles
+favourites: Favourites
+favourite: Add to favourites
+favourite_remove: Remove from favourites
+recent: Recent
+recent_clear: Clear
+recent_empty: No article has been opened yet.
+shelf_empty: Add an article with the star beside its title.
+shelf_note: These lists stay in this browser and are removed when you sign out.
+close: Close

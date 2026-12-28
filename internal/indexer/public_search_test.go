@@ -8,14 +8,14 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/vibak-mutant/vedasila/internal/gitlab"
+	"github.com/vibak-mutant/vedasila/internal/sourcetree"
 	"github.com/vibak-mutant/vedasila/internal/store"
 )
 
 func TestColdStartRetriesPrivatePeerLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := &fakeLocker{MemoryStore: store.NewMemoryStore()}
-		repo := RepoConfig{Name: "docs", Interval: "5m"}
+		repo := RepoConfig{Name: "docs", SourceType: memorySourceType, Interval: "5m"}
 		tree := newFakeTree(map[string]fakeFile{"guide.md": gitTestFile("# Guide\nPublished guidance")})
 		idx := newTestIndexer(st, tree, &fakeEmbedder{}, repo)
 		st.held.Store(true)
@@ -47,7 +47,7 @@ func TestPublicSearchReplicaHandover(t *testing.T) {
 		const path = "docs/guide.txt"
 		const content = "published handbook"
 		sha := GitBlobID([]byte(content), 40)
-		repo := RepoConfig{Name: "docs", Project: "example/public", Path: "docs", Interval: "5m"}
+		repo := RepoConfig{Name: "docs", SourceType: memorySourceType, Path: "docs", Interval: "5m"}
 		names := []string{repo.Name}
 		tree := newFakeTree(map[string]fakeFile{path: {sha, content}})
 		old := newTestIndexer(st, tree, &fakeEmbedder{}, repo)
@@ -99,7 +99,7 @@ func TestPublicSearchReadinessIgnoresOptionalAtlas(t *testing.T) {
 func TestPollingRestoresReadinessAfterClear(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		memory := store.NewMemoryStore()
-		repo := RepoConfig{Name: "docs", Project: "example/handbook", Interval: "10s"}
+		repo := RepoConfig{Name: "docs", SourceType: memorySourceType, Interval: "10s"}
 		tree := newFakeTree(map[string]fakeFile{"guide.md": gitTestFile("# Guide\n\nPublished guidance")})
 		embedder := &fakeEmbedder{}
 		idx := newTestIndexer(memory, tree, embedder, repo)
@@ -137,9 +137,59 @@ func TestPollingRestoresReadinessAfterClear(t *testing.T) {
 	})
 }
 
-type offlinePublicSource struct{ treeSource }
+// A held lock does not delay the return of a source to anonymous search until
+// the next regular poll, although the process stays ready meanwhile.
+func TestWithdrawnPublicSourceRetriesPeerLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &fakeLocker{MemoryStore: store.NewMemoryStore()}
+		repo := RepoConfig{Name: "docs", SourceType: memorySourceType, Interval: "5m"}
+		names := []string{repo.Name}
+		tree := newFakeTree(map[string]fakeFile{"guide.md": gitTestFile("# Guide\nPublished guidance")})
+		idx := newTestIndexer(st, tree, &fakeEmbedder{}, repo)
+		idx.ConfigurePublicSearch(names)
+		source := &switchedPublicSource{fakeTree: tree}
+		useFiles(idx, source)
+		ctx, cancel := context.WithCancel(t.Context())
+		var ready atomic.Bool
+		wait := idx.StartPolling(ctx, &ready)
+		defer wait()
+		defer cancel()
+		synctest.Wait()
+		source.offline.Store(true)
+		time.Sleep(repo.ParseInterval())
+		synctest.Wait()
+		if !idx.PublicSearchReady() || idx.PublicSearchView(names) != nil {
+			t.Fatal("failed poll must withdraw search and keep readiness")
+		}
+		source.offline.Store(false)
+		st.held.Store(true)
+		time.Sleep(repo.ParseInterval())
+		synctest.Wait()
+		st.held.Store(false)
+		time.Sleep(peerLockRetryInterval)
+		synctest.Wait()
+		if idx.PublicSearchView(names) == nil {
+			t.Fatal("withdrawn source waited for the next regular poll")
+		}
+	})
+}
 
-func (offlinePublicSource) ListTree(context.Context, string, string, string, []string, []string) ([]gitlab.TreeEntry, error) {
+// switchedPublicSource can fail while the poller is running.
+type switchedPublicSource struct {
+	*fakeTree
+	offline atomic.Bool
+}
+
+func (s *switchedPublicSource) list(ctx context.Context, repo RepoConfig) ([]sourcetree.Entry, error) {
+	if s.offline.Load() {
+		return nil, errors.New("source unavailable")
+	}
+	return s.fakeTree.list(ctx, repo)
+}
+
+type offlinePublicSource struct{ *fakeTree }
+
+func (offlinePublicSource) list(context.Context, RepoConfig) ([]sourcetree.Entry, error) {
 	return nil, errors.New("source unavailable")
 }
 
@@ -163,8 +213,8 @@ func TestPublicSearchConfirmsCurrentSourceBeforeServing(t *testing.T) {
 	const newText = "published handbook"
 	oldSHA := GitBlobID([]byte(oldText), 40)
 	newSHA := GitBlobID([]byte(newText), 40)
-	oldRepo := RepoConfig{Name: "docs", Project: "group/private", Path: "docs"}
-	newRepo := RepoConfig{Name: "docs", Project: "example/public", Path: "docs", Exclude: []string{"private/*"}}
+	oldRepo := RepoConfig{Name: "docs", SourceType: memorySourceType, Path: "docs"}
+	newRepo := RepoConfig{Name: "docs", SourceType: memorySourceType, Path: "docs", Exclude: []string{"private/*"}}
 	names := []string{"docs"}
 	oldTree := newFakeTree(map[string]fakeFile{file: {oldSHA, oldText}, "docs/private/notes.txt": {oldSHA, oldText}})
 	idx := newTestIndexer(st, oldTree, &fakeEmbedder{}, oldRepo)
@@ -186,12 +236,12 @@ func TestPublicSearchConfirmsCurrentSourceBeforeServing(t *testing.T) {
 		}
 	}
 	closed()
-	next.gitlab = offlinePublicSource{tree}
+	useFiles(next, offlinePublicSource{tree})
 	if r := next.IndexRepo(ctx, newRepo, false); r.Err == nil {
 		t.Fatal("offline source admitted")
 	}
 	closed()
-	next.gitlab = tree
+	useFiles(next, tree)
 	tree.set(file, newSHA, oldText)
 	if r := next.IndexRepo(ctx, newRepo, false); r.Err == nil {
 		t.Fatal("inconsistent blob accepted")
