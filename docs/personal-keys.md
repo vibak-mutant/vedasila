@@ -195,15 +195,57 @@ make a new one, change the client and revoke the old one.
 
 ## Connect a client
 
-Send the key in the `X-Api-Key` header to `/mcp`. **Copy address** in the profile
-gives the full address, made of the one at which your browser shows the page:
+Copy the MCP address from **Personal access keys** in VedaSila. Replace
+`https://kb.example.org/mcp` in the examples with that address. Set
+`VEDASILA_PERSONAL_KEY` in the environment that launches your client, using
+your local secret manager. Keep the actual key out of configuration files
+and version control.
 
-```json
-{"url":"https://kb.example.org/mcp","headers":{"X-Api-Key":"${VEDASILA_PERSONAL_KEY}"}}
+### Codex
+
+Add the following to `~/.codex/config.toml`.
+
+```toml
+[mcp_servers.vedasila]
+url = "https://kb.example.org/mcp"
+env_http_headers = { "X-Api-Key" = "VEDASILA_PERSONAL_KEY" }
 ```
 
-The format differs between clients. Read the key from their secret store or the
-environment. It opens nothing but `/mcp`: neither `/ui/` nor maintenance routes.
+Start a new Codex session and run `/mcp` to check the connection. See the
+[Codex MCP configuration guide](https://developers.openai.com/codex/mcp).
+
+### Claude Code
+
+Add the following to `.mcp.json` at the project root. If the file already
+contains servers, add `vedasila` to the existing `mcpServers` object.
+
+```json
+{
+  "mcpServers": {
+    "vedasila": {
+      "type": "http",
+      "url": "https://kb.example.org/mcp",
+      "headers": {
+        "X-Api-Key": "${VEDASILA_PERSONAL_KEY}"
+      }
+    }
+  }
+}
+```
+
+Start Claude Code from the project, approve the project MCP server if prompted
+and run `/mcp` to check the connection. See the
+[Claude Code MCP guide](https://code.claude.com/docs/en/mcp).
+
+### Verify access
+
+With a key that has **Search**, ask the client to call `search_documents`.
+For **Reading**, ask it to call `get_document` or `read_section` on a result.
+If the installation serves several workspaces, follow
+[workspace selection](workspaces.md#choose-a-client-in-mcp-requests).
+
+Send only the personal key for this connection. A personal key is valid only
+on `/mcp`. Browser sign-in and maintenance routes use separate credentials.
 
 Every request is checked by itself, including those of a long MCP connection:
 the key, then the account and its groups in Keycloak. An `Mcp-Session-Id` carries

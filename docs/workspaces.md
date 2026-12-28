@@ -204,7 +204,8 @@ Then group them in `WORKSPACES_CONFIG`:
   for the disk space and traffic.
 
 With Helm set `repositories` and `workspaces` instead, as in
-[examples/workspaces.yaml](../charts/vedasila/examples/workspaces.yaml). Chart 0.4.0 includes workspace support by default.
+[examples/workspaces.yaml](../charts/vedasila/examples/workspaces.yaml).
+Chart 0.5.0 includes workspace support by default.
 
 ## Choose a client in MCP requests
 
