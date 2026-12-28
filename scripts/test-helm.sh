@@ -190,9 +190,9 @@ reject --set ssh=null
 reject_ssh --set ssh.existingSecret=vs-check-credentials
 reject_ssh --set existingSecret=shared,ssh.existingSecret=shared
 
-# No repository yet: the first one is added in the web interface. The pinned
-# 1.1.0 and 1.0.0 cannot start like that.
-reject --set-json 'repositories=[]'
+# The pinned image starts without a repository. Earlier images need one.
+helm template check "$chart" --set-json 'repositories=[]' >/dev/null
+reject --set-json 'repositories=[]' --set-string image.digest=sha256:37c2ff4a74e2b89879e8fcbc3098f5e2ef3469833bd96640c45ffac46dfa7aea
 reject --set-json 'repositories=[]' --set-string image.digest=,image.tag=1.1.0
 reject --set-json 'repositories=[]' --set-string image.digest=,image.tag=1.0.0
 none=$(helm template check "$chart" --show-only templates/deployment.yaml --set-json 'repositories=[]' \
