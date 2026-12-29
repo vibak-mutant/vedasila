@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}}{{with .Workspace}} · {{.Name}}{{end}} · VedaSila</title>
 <script src="/ui/static/theme.js"></script>
+<link rel="icon" type="image/svg+xml" href="/ui/static/favicon.svg">
 <link rel="stylesheet" href="/ui/static/ui.css">
 <script src="/ui/static/ui.js" defer></script>
 <script src="/ui/static/reader.js" defer></script>
@@ -34,6 +35,7 @@
 <span class="spacer"></span>
 <button type="button" class="focus" hidden aria-pressed="false" title="{{.T.focus_mode}}" aria-label="{{.T.focus_mode}}">{{template "icon-expand"}}</button>
 <button type="button" class="theme" hidden title="{{.T.theme}}" aria-label="{{.T.theme}}">{{template "icon-moon"}}</button>
+{{template "language" .}}
 <a class="github" href="https://github.com/vibak-mutant/vedasila" rel="noopener noreferrer" title="GitHub" aria-label="GitHub">{{template "icon-github"}}</a>
 {{- if .SignedIn}}
 <span class="user" title="{{.User}}">{{.User}}</span>
@@ -58,7 +60,10 @@
 {{- end}}
 <button type="button" class="shelf-open" hidden>{{template "icon-star"}}<span>{{.T.favourites}} · <span class="count">0</span></span></button>
 {{- template "nodes" .Tree}}
-<button type="button" class="theme drawer-only" hidden>{{template "icon-moon"}}{{.T.theme}}</button>
+<div class="drawer-only drawer-preferences">
+<button type="button" class="theme" hidden>{{template "icon-moon"}}{{.T.theme}}</button>
+{{template "language" .}}
+</div>
 <div class="drawer-only"><a class="github" href="https://github.com/vibak-mutant/vedasila" rel="noopener noreferrer">{{template "icon-github"}}GitHub</a></div>
 {{- if .Account}}
 <p class="drawer-only"><a href="/ui/profile">{{.T.profile}}</a></p>
@@ -413,12 +418,29 @@
 </html>
 {{end}}
 
+{{define "language" -}}
+{{- if .LanguageReturn}}
+<details class="language">
+<summary title="{{.T.interface_language}}" aria-label="{{.T.interface_language}} ({{.Lang}})">{{.Lang}}</summary>
+<form method="post" action="/ui/language">
+<input type="hidden" name="return" value="{{.LanguageReturn}}">
+<button type="submit" name="language" value="en" lang="en"{{if eq .Lang "en"}} aria-current="true"{{end}}><span class="language-option-code">EN</span> English</button>
+<button type="submit" name="language" value="ru" lang="ru"{{if eq .Lang "ru"}} aria-current="true"{{end}}><span class="language-option-code">RU</span> Русский</button>
+<button type="submit" name="language" value="es" lang="es"{{if eq .Lang "es"}} aria-current="true"{{end}}><span class="language-option-code">ES</span> Español</button>
+<button type="submit" name="language" value="fr" lang="fr"{{if eq .Lang "fr"}} aria-current="true"{{end}}><span class="language-option-code">FR</span> Français</button>
+<button type="submit" name="language" value="de" lang="de"{{if eq .Lang "de"}} aria-current="true"{{end}}><span class="language-option-code">DE</span> Deutsch</button>
+</form>
+</details>
+{{- end}}
+{{- end}}
+
 {{define "login" -}}
 {{template "head" .}}
 <body class="login">
 <main>
 {{template "logo"}}
 <h1>VedaSila</h1>
+{{template "language" .}}
 {{- range .Notices}}
 <p class="notice" role="alert">{{.}}</p>
 {{- end}}

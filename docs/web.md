@@ -263,7 +263,10 @@ While a repository is indexed for the first time, is empty or cannot be read, th
 page says so. A repository without a commit is empty. A configured `path` or
 `branch` which does not exist counts as unreadable. If there is no local clone
 and creating one fails, visits within the next 15 seconds do not try again. The
-interface speaks English or Russian, following the language of the browser.
+interface is available in English, Russian, Spanish, French and German. It
+starts in a supported language from the browser's preferences. Use the
+language button next to the theme control, or in the menu on a phone. The
+choice is saved in the current browser.
 Documents are not translated.
 
 ## Reading

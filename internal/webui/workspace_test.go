@@ -376,23 +376,21 @@ const recent = (win) => [...win.document.querySelectorAll('ul.recent a')].map((l
     check('catalogue-all', find(outside, '.catalogue', '') === 'Alpha,Beta,Gamma,Delta <Group>');
     check('catalogue-wide', !shown(outside.document.querySelector('nav.tree')));
     check('catalogue-reader', outside.document.querySelector('.catalogue-add') === null);
-    for (const width of [1200, 390]) {
-      const editor = await open('/editor', width);
-      const doc = editor.document;
+    const catalogueAddFits = async (width) => {
+      const doc = (await open('/editor', width)).document;
       const finder = doc.querySelector('.catalogue .finder');
       const add = doc.querySelector('.catalogue-add');
-      if (!add || !finder) {
-        check('catalogue-add-' + width, false);
-        continue;
-      }
+      if (!add || !finder) return false;
       const line = finder.getBoundingClientRect(), button = add.getBoundingClientRect();
       const cards = doc.querySelector('.clients').getBoundingClientRect();
-      check('catalogue-add-' + width, add.pathname === '/ui/new-workspace' &&
+      return add.pathname === '/ui/new-workspace' &&
         add.getAttribute('aria-label') === 'Add workspace' &&
         button.width >= 44 && button.left > line.right && button.left - line.right <= 16 &&
         Math.abs((line.top + line.bottom) - (button.top + button.bottom)) < 2 &&
-        Math.abs(cards.right - button.right) < 2 && button.right <= width);
-    }
+        Math.abs(cards.right - button.right) < 2 && button.right <= width;
+    };
+    check('catalogue-add-1200', await catalogueAddFits(1200));
+    check('catalogue-add-390', await catalogueAddFits(390));
 
     // The switcher. The panel of a closed details still has a size, so ask the
     // browser whether it is visible.

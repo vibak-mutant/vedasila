@@ -6,7 +6,7 @@ and cite the exact section they read.
 VedaSila indexes Git repositories and serves them over the Model Context Protocol
 (MCP). Search combines keyword and vector matches. Each result with a revision
 carries the arguments an agent needs to open the supporting passage.
-Your MCP client writes the answer. You can also read the documents in a browser.
+Your MCP client writes the answer. You can also read the documents in a browser. The web interface is available in English, Russian, Spanish, French and German.
 
 [Documentation](docs/README.md) · [Quick start](docs/quickstart.md) · [MCP tools](docs/search.md) · [Operations](docs/operations.md)
 
@@ -16,7 +16,7 @@ With Helm 3 and a default Kubernetes StorageClass, install the public chart:
 
 ```sh
 helm upgrade --install vedasila oci://ghcr.io/vibak-mutant/charts/vedasila \
-  --version 0.5.1 --namespace vedasila --create-namespace \
+  --version 0.5.2 --namespace vedasila --create-namespace \
   --wait --timeout 30m
 kubectl -n vedasila port-forward svc/vs-vedasila 8000:8000
 ```

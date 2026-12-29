@@ -39,12 +39,20 @@ async function load(folder) {
 
 // The list of repositories or workspaces closes when the reader turns elsewhere.
 function closeSwitchers(except) {
-  for (const box of document.querySelectorAll('details.repos[open], details.spaces[open]')) {
+  for (const box of document.querySelectorAll('details.repos[open], details.spaces[open], details.language[open]')) {
     if (!box.contains(except)) box.open = false;
   }
 }
 document.addEventListener('click', (event) => closeSwitchers(event.target));
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeSwitchers(null); });
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const picker = event.target.closest?.('details.language[open]');
+  closeSwitchers(null);
+  if (picker) {
+    event.preventDefault();
+    picker.querySelector('summary').focus();
+  }
+});
 
 // A list of workspaces is narrowed by the words of its search line, each of
 // which has to be in the name, the ID or a source. Enter opens the first left.
@@ -91,7 +99,7 @@ if (tree) {
 }
 if (burger) {
   burger.addEventListener('click', () => menu(!document.body.classList.contains('drawer')));
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') menu(false); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !event.defaultPrevented) menu(false); });
   document.querySelector('main').addEventListener('click', () => menu(false));
 }
 

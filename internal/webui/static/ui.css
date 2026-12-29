@@ -31,6 +31,17 @@ header form{margin:0}
 .top>.account{display:inline-flex;align-items:center;flex:none;gap:8px;padding:7px 9px;border-radius:7px}
 .top>.account:hover{background:var(--wash);text-decoration:none}
 .account span{display:none}
+.language{position:relative;flex:none}
+.language summary{display:grid;place-items:center;min-width:40px;min-height:36px;border-radius:7px;cursor:pointer;list-style:none;font-size:12px;font-weight:700;text-transform:uppercase}
+.language summary::-webkit-details-marker{display:none}
+.language summary:hover,.language[open] summary{background:var(--wash);color:var(--accent)}
+.language form{position:absolute;z-index:8;top:100%;right:0;min-width:142px;margin:4px 0 0;padding:4px;border:1px solid var(--line);border-radius:9px;background:var(--bg);box-shadow:0 12px 32px #191c2333}
+.language button{display:flex;gap:8px;align-items:center;width:100%;min-height:36px;padding:4px 8px;border:0;text-align:left;white-space:nowrap}
+.language button:hover,.language button[aria-current]{background:var(--wash);color:var(--accent)}
+.language-option-code{font-size:12px;font-weight:700}
+body.login .language{width:max-content;margin-bottom:16px}
+body.login .language form{left:0;right:auto}
+
 .top>.github,.drawer-only .github{display:inline-flex;align-items:center;flex:none;gap:8px;padding:7px 9px;border-radius:7px;color:inherit;transition:background .16s}
 .top>.github:hover,.drawer-only .github:hover{background:var(--wash);color:var(--accent);text-decoration:none}
 /* Where the header is short of room the name of the reader gives way first. */
@@ -127,7 +138,7 @@ nav.tree .source>div>ul{padding-left:0}
 .drawer-only .repos summary{max-width:none;justify-content:space-between}
 .drawer-only .repos ul{position:static;max-width:none;box-shadow:none;margin-top:4px}
 .top>.burger{display:none}
-.drawer-only,button.theme.drawer-only{display:none}
+.drawer-only{display:none}
 
 .layout{display:grid;grid-template:"nav main toc"/270px minmax(0,1fr) 230px;align-items:start}
 nav.tree,aside.toc{position:sticky;top:var(--top-height);height:calc(100vh - var(--top-height));height:calc(100dvh - var(--top-height));overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
@@ -354,7 +365,9 @@ aside.toc{display:none}
 header.top{gap:8px;padding:0 12px}
 }
 @media (max-width:850px){
-header.top:has(>.account) .brand span{display:none}
+header.top:has(>.account,.client) .brand span{display:none}
+header.top:has(>.client){gap:7px}
+header.top:has(>.client) .logout button{padding-inline:5px}
 }
 @media (max-width:699px){
 .layout{grid-template:"main"/minmax(0,1fr)}
@@ -364,13 +377,17 @@ header.top>:not(.burger,.search){display:none}
 /* The name of the workspace takes a line of its own below the search. */
 :root:has(.top>.client){--top-height:92px}
 header.top:has(>.client){flex-wrap:wrap;align-content:center;row-gap:6px}
-.top:has(>.client)>.search{flex:1 1 170px}
+header.top:has(>.client)>.search{flex:1 1 170px;min-width:0}
 header.top>a.client{display:block;order:9;flex:1 0 100%;max-width:none;padding:0 4px;border:0;font-size:13px;line-height:18px;color:var(--muted)}
 .top>.burger{display:inline-flex}
 nav.tree{display:none;position:fixed;z-index:4;top:var(--top-height);bottom:0;left:0;width:85%;height:auto}
 body.drawer nav.tree{display:block}
 .drawer-only{display:block;margin:0 0 10px;padding:0 4px}
-button.theme.drawer-only{display:inline-flex;padding:7px 9px;margin-top:12px}
+.drawer-preferences{display:flex;align-items:center;gap:6px;margin-top:12px}
+.drawer-preferences .theme{padding:7px 9px}
+.drawer-preferences .language form{left:0;right:auto}
+body.catalogue .top>.language{display:block}
+body.catalogue .top>.theme{display:inline-flex}
 form.drawer-only{margin:4px 0 0}
 main{padding:0 14px 50px}
 th,td{padding:8px}

@@ -1,0 +1,200 @@
+# Interface strings only. Documents are shown as they are written.
+workspace_default: Predeterminado
+connect_title: No hay ningún repositorio conectado
+connect_text: El espacio de trabajo está vacío. Conecta un repositorio Git para ver sus documentos aquí.
+ws_add: Añadir espacio de trabajo
+ws_connect: Conectar un repositorio
+ws_title: Nuevo espacio de trabajo
+ws_intro: Un espacio de trabajo muestra los documentos de una carpeta de un repositorio Git.
+ws_name: Nombre
+ws_url: URL del repositorio Git
+ws_branch: Rama
+ws_folder: Carpeta de documentos
+ws_folder_note: Indica la ruta desde la raíz del repositorio. Déjala en blanco para usar todo el repositorio.
+ws_create: Añadir espacio de trabajo
+ws_visibility: Todas las personas que puedan leer en esta instalación y todos los clientes MCP con acceso podrán ver estos documentos.
+ws_editing: Quien tenga permiso para editar documentos también podrá editar estos, incluso con claves emitidas anteriormente.
+ws_global_writes: La edición está habilitada para los clientes MCP, incluidos los que usan la clave compartida.
+ws_second: Cuando haya un segundo espacio de trabajo, las llamadas a MCP que no indiquen un repositorio deberán indicar un espacio de trabajo o consultar todos.
+ws_confirming: Confirmando tu sesión de inicio de sesión único y comprobando el repositorio.
+ws_no_account: Para añadir un espacio de trabajo necesitas una cuenta de inicio de sesión único. Esta sesión no está asociada a ninguna.
+ws_denied: No se añadió ningún espacio de trabajo. Tu cuenta no tiene permiso para añadirlos.
+ws_unavailable: Ahora no se pueden añadir espacios de trabajo. Vuelve a intentarlo en unos instantes.
+ws_session_ended: No se añadió ningún espacio de trabajo porque no pudimos confirmar automáticamente tu sesión de inicio de sesión único. Inicia sesión y vuelve a enviar el formulario.
+ws_account_changed: No se añadió ningún espacio de trabajo porque la cuenta o la sesión cambió. Inicia sesión y vuelve a enviar el formulario.
+ws_not_confirmed: No se confirmó la solicitud. Ha caducado o ya se utilizó. Revisa la lista de espacios de trabajo antes de volver a enviar el formulario.
+ws_error_required: Rellena este campo.
+ws_error_invalid: No se puede usar este valor.
+ws_error_taken: Ya hay otro espacio de trabajo con este nombre.
+ws_error_address: Introduce una dirección HTTPS o SSH de un repositorio, como https://git.example.org/team/docs.git o ssh://git@git.example.org/team/docs.git, sin contraseña ni parámetros de consulta.
+ws_error_overlap: Otro espacio de trabajo ya incluye esta carpeta, una de sus subcarpetas o su carpeta superior.
+ws_error_excluded: La configuración de este repositorio excluye esta carpeta o sus documentos.
+ws_error_unreachable: No se puede leer el repositorio. Comprueba la dirección y que el servidor tenga acceso.
+ws_error_empty: El repositorio no tiene commits.
+ws_error_branch_missing: Esa rama no existe en el repositorio.
+ws_error_folder_missing: Esa carpeta no existe en la rama.
+ws_error_busy: Se están comprobando otros repositorios. Vuelve a intentarlo en unos instantes.
+ws_error_timeout: El repositorio no respondió a tiempo. Vuelve a intentarlo.
+ws_state_indexing: Indexando
+ws_state_ready: Listo
+ws_state_empty: No hay documentos para indexar
+ws_state_folder_missing: La carpeta ya no está en la rama. El servidor volverá a comprobarlo.
+ws_state_unreachable: No se puede leer el repositorio. El servidor volverá a intentarlo.
+ws_state_index_failed: No se pudieron indexar los documentos. El servidor volverá a intentarlo.
+ws_open: Abrir los documentos
+ws_reloads: Esta página se recarga automáticamente.
+ws_suspended: "No se usa el espacio de trabajo «{name}»: {reason}"
+ws_suspended_source_name: la configuración ya usa el nombre de su fuente.
+ws_suspended_id: la configuración ya usa su identificador.
+ws_suspended_name: la configuración ya usa su nombre.
+ws_suspended_overlap: su carpeta se solapa con la de otro espacio de trabajo.
+ws_suspended_address: no se puede usar la dirección de su repositorio.
+ws_suspended_excluded: la configuración de su repositorio excluye la carpeta.
+menu: Menú
+pages: Páginas
+repositories: Repositorios
+repository: Repositorio
+workspace: Espacio de trabajo
+workspaces: Espacios de trabajo
+workspace_find: Buscar un espacio de trabajo
+workspace_none: No hay espacios de trabajo que coincidan.
+workspace_choose: Elige un espacio de trabajo
+workspace_catalogue: Catálogo de espacios de trabajo
+all_workspaces: Todos los espacios de trabajo
+source: Fuente
+sources: Fuentes
+search_all_sources: Todas las fuentes
+search_bad_workspace: El espacio de trabajo no existe o la fuente pertenece a otro.
+search_choose_workspace: Elige dónde buscar o busca en todos los espacios de trabajo.
+other: Otros
+corpus_research: Investigación
+corpus_archive: Archivo
+breadcrumbs: Ruta de navegación
+on_this_page: En esta página
+section_link: Enlace a esta sección
+user_api_key: Clave de API
+user_oidc: Inicio de sesión único
+sign_out: Cerrar sesión
+login_title: Iniciar sesión
+login_key: Clave de API
+login_submit: Iniciar sesión
+login_invalid: La clave no es válida.
+login_limited: Demasiados intentos fallidos. Vuelve a intentarlo en un minuto.
+login_insecure: Para iniciar sesión se requiere HTTPS o una dirección de bucle local.
+login_cross_origin: Se rechazó la solicitud porque procedía de otro sitio.
+login_expired: Tu sesión ha terminado. Vuelve a iniciar sesión.
+login_oidc: Acceder con inicio de sesión único
+login_oidc_state: No se completó el inicio de sesión. Tardó demasiado o se inició desde otra dirección. Vuelve a intentarlo.
+login_oidc_failed: El proveedor de identidad no confirmó el inicio de sesión. Vuelve a intentarlo.
+login_oidc_forbidden: Tu cuenta no tiene acceso a estos documentos.
+login_oidc_unavailable: Ahora no se puede contactar con el proveedor de identidad. Vuelve a intentarlo en unos instantes.
+login_oidc_cookies: Tu navegador tiene demasiadas cookies de este sitio para usar el inicio de sesión único. Abre una ventana privada o borra las cookies de este sitio y vuelve a intentarlo.
+login_unavailable: No hay ningún método de inicio de sesión configurado para la interfaz web.
+profile: Perfil
+profile_title: Claves de acceso personales
+profile_no_account: Las claves personales pertenecen a una cuenta de inicio de sesión único. Esta sesión no está asociada a ninguna.
+key_intro: Una clave personal permite que un cliente MCP se conecte en tu nombre. El cliente la envía en el encabezado X-Api-Key a /mcp. La clave solo concede los permisos elegidos al crearla y deja de funcionar si tu cuenta pierde el acceso.
+key_sign_in_text: Necesitas una sesión activa de inicio de sesión único para crear claves. Inicia sesión para abrir una.
+key_sign_in: Iniciar sesión
+key_create_title: Nueva clave
+key_create: Crear clave
+key_name: Nombre
+key_name_example: Portátil, editor de código
+key_days: Validez en días (0 = sin caducidad)
+key_no_expiry: Sin caducidad
+key_scopes: Permisos
+key_scope_search: Búsqueda
+key_scope_read: Lectura
+key_scope_edit: Edición
+key_scopes_note: Los resultados de búsqueda también incluyen fragmentos de documentos.
+key_edit_warning: "Advertencia: un cliente con esta clave puede crear, modificar y eliminar documentos en Git. Selecciona por separado los permisos de búsqueda y lectura."
+key_edit_workspaces: El permiso de edición abarca los documentos de todos los espacios de trabajo actuales y futuros.
+key_edit_unavailable: "No disponible: tu cuenta no puede editar documentos con una clave personal."
+key_edit_denied: No se creó ninguna clave. Tu cuenta no puede editar documentos con una clave personal.
+key_edit_blocked: "No funciona: ya no se permite la edición"
+key_new_title: Tu nueva clave
+key_new_text: Copia la clave ahora y guárdala en un lugar seguro. Solo se muestra una vez.
+key_copy: Copiar
+key_copied: Copiado
+copy_selected: Seleccionado, ya puedes copiarlo
+mcp_url: Dirección del servidor MCP
+mcp_url_copy: Copiar dirección
+key_list_title: Tus claves
+key_none: Aún no tienes claves.
+key_created: Creación
+key_last_used: Último uso
+key_never: nunca
+key_expires: Caducidad
+key_state: Estado
+key_active: activa
+key_expired: caducada
+key_revoked: revocada
+key_revoke: Revocar
+key_revoke_text: Los clientes que usen esta clave perderán el acceso de inmediato. No se puede deshacer.
+key_revoke_confirm: Revocar clave
+key_form_expired: El formulario pertenece a una sesión anterior. No se cambió nada. Vuelve a intentarlo.
+key_session_ended: No se creó ninguna clave porque no pudimos confirmar automáticamente tu sesión de inicio de sesión único. Inicia sesión y vuelve a enviar el formulario.
+key_account_changed: No se creó ninguna clave porque la cuenta o la sesión cambió. Inicia sesión y vuelve a enviar el formulario.
+key_not_confirmed: No se confirmó la solicitud de clave. Ha caducado o ya se utilizó. Revisa tus claves antes de volver a enviar el formulario.
+key_confirming: Confirmando tu sesión de inicio de sesión único. La clave aparecerá en unos instantes.
+key_continue: Continuar
+key_too_often: Demasiados intentos. Vuelve a intentarlo en un minuto.
+key_invalid: No se creó ninguna clave. Introduce un nombre de una sola línea, indica una validez dentro de los límites y selecciona al menos un permiso.
+key_denied: No se creó ninguna clave. Tu cuenta no puede usar claves personales.
+key_limit: No se creó ninguna clave. Has alcanzado el máximo de claves permitido. Las claves que han dejado de funcionar por falta de permiso de edición también cuentan hasta que caduquen o se revoquen. Para liberar espacio, revoca una clave que ya no necesites de la lista.
+key_repeated: Este formulario ya generó una clave. No se puede volver a mostrar. Si no la guardaste, revócala y crea otra.
+key_not_found: Esa clave no figura entre las tuyas.
+key_unavailable: Las claves personales no están disponibles en este momento. Vuelve a intentarlo en unos instantes.
+indexing_title: Indexación en curso
+indexing_text: La primera indexación de este repositorio aún no ha terminado. Recarga la página en unos instantes.
+empty_title: El repositorio está vacío
+empty_text: No hay ningún documento que mostrar en este repositorio.
+unavailable_title: El repositorio no está disponible
+unavailable_text: Ahora no se pueden leer los documentos. Vuelve a intentarlo tras la próxima sincronización.
+busy_title: La página aún no está lista
+busy_text: El servidor está dando formato a los documentos. Recarga la página en unos instantes.
+not_found_title: Página no encontrada
+not_found_text: La página no existe. Puede que se haya movido o eliminado.
+home: Página de inicio
+truncated: El archivo es demasiado grande y solo se muestra una parte.
+binary: Este archivo no es un documento de texto.
+render_failed: No se pudo dar formato a la página. Se muestra el texto original.
+theme: Tema claro u oscuro
+diagram_error: No se pudo dibujar el diagrama. Se muestra su código fuente.
+tree_loading: Cargando…
+tree_error: No se pudo cargar la carpeta. Ciérrala y vuelve a abrirla.
+search: Buscar
+search_placeholder: Buscar documentos
+search_title: Búsqueda
+search_scope: Ámbito de búsqueda
+search_all_repos: Todos los repositorios
+scope_operational: Operativa
+scope_research: Investigación
+scope_archive: Archivo
+scope_all: Todo
+search_loading: Buscando…
+search_none: No se encontraron resultados.
+search_failed: La búsqueda no está disponible en este momento. Vuelve a intentarlo en unos instantes.
+search_busy: Hay demasiadas búsquedas en curso. Vuelve a intentarlo en unos instantes.
+search_too_long: La consulta es demasiado larga. Usa como máximo {limit} caracteres.
+search_bad_scope: No existe ese ámbito de búsqueda.
+search_fts: La búsqueda semántica no está disponible. Estos resultados proceden de la búsqueda de texto completo.
+search_rerank: No se pudieron reordenar los resultados. Se muestran en el orden de la búsqueda híbrida básica.
+source_stale: "El índice de {repo} puede estar desactualizado: la última comprobación correcta fue el {time}."
+source_unknown: No se sabe si el índice de {repo} está actualizado.
+found_changed: Este archivo cambió desde que se indexó. El texto encontrado puede haber cambiado o desaparecido. La página se muestra desde el principio.
+found_unmatched: No se encontró en el archivo la sección que devolvió la búsqueda. La página se muestra desde el principio.
+focus_mode: Lectura sin paneles
+chapters: Sección
+chapter_start: Principio
+all_pages: Todos los artículos
+favourites: Favoritos
+favourite: Añadir a favoritos
+favourite_remove: Quitar de favoritos
+recent: Recientes
+recent_clear: Borrar
+recent_empty: Aún no has abierto ningún artículo.
+shelf_empty: Añade un artículo con la estrella que hay junto al título.
+shelf_note: Estas listas se guardan en este navegador y se borran al cerrar sesión.
+close: Cerrar
+interface_language: Idioma de la interfaz

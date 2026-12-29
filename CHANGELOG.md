@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2 - 2026-12-29
+
+- The web interface adds Spanish, French and German, with a language switcher and a favicon.
+
 ## 1.2.1 - 2026-12-29
 
 - The Workspaces page puts the add button beside the workspace search.

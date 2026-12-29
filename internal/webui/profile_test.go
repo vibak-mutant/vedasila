@@ -112,6 +112,7 @@ func TestProfileIssuesAndRevokes(t *testing.T) {
 	if strings.Count(page, shown[1]) != 1 {
 		t.Error("the key is written more than once")
 	}
+	hides(t, page, `action="/ui/language"`)
 	token, id := shown[1], shown[2]
 	if principal, err := service.Authenticate(t.Context(), token); err != nil || !principal.Allows("search_all") || !principal.Allows("get_toc") {
 		t.Fatalf("the key does not open its scopes: %v", err)

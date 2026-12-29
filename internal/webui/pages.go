@@ -34,12 +34,13 @@ const contentMark = "<!--content-->"
 
 // view is the data of a page.
 type view struct {
-	Lang     string
-	T        dictionary
-	Title    string
-	SignedIn bool   // shows the reader and the sign-out
-	User     string // how the header names the reader
-	Account  bool   // links to the profile of the reader
+	Lang           string
+	LanguageReturn string
+	T              dictionary
+	Title          string
+	SignedIn       bool   // shows the reader and the sign-out
+	User           string // how the header names the reader
+	Account        bool   // links to the profile of the reader
 	// OIDC is the address which starts the sign-in through a provider, empty
 	// when that is not offered.
 	OIDC string
@@ -127,6 +128,9 @@ func rootOf(repo indexer.RepoConfig) string {
 
 func (h *Handler) language(w http.ResponseWriter, r *http.Request) (string, dictionary) {
 	lang := language(r.Header.Get("Accept-Language"))
+	if c, err := r.Cookie(languageCookie); err == nil && h.dictionaries[c.Value] != nil {
+		lang = c.Value
+	}
 	w.Header().Set("Content-Language", lang)
 	w.Header().Add("Vary", "Accept-Language, Cookie")
 	return lang, h.dictionaries[lang]
@@ -170,8 +174,22 @@ func (h *Handler) shell(w http.ResponseWriter, r *http.Request, current string) 
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
 	var content func(io.Writer)
-	if page, ok := data.(view); ok && page.content != nil {
-		content, page.Body = page.content, template.HTML(contentMark)
+	if page, ok := data.(view); ok {
+		switch {
+		case page.Profile != nil && page.Profile.NewKey != "":
+			// The token can only be read on this response.
+		case status == http.StatusNotFound:
+			page.LanguageReturn = "/ui/"
+		case page.Profile != nil && r.URL.Path != profilePath:
+			page.LanguageReturn = profilePath
+		case page.NewWorkspace != nil && r.URL.Path != newWorkspacePath:
+			page.LanguageReturn = newWorkspacePath
+		default:
+			page.LanguageReturn = languageReturn(r.URL.RequestURI())
+		}
+		if page.content != nil {
+			content, page.Body = page.content, template.HTML(contentMark)
+		}
 		data = page
 	}
 	var out bytes.Buffer

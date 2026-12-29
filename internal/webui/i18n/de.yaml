@@ -1,0 +1,200 @@
+# Interface strings only. Documents are shown as they are written.
+workspace_default: Standard
+connect_title: Kein Repository verbunden
+connect_text: Dieser Arbeitsbereich ist leer. Verbinden Sie ein Git-Repository, um hier seine Dokumente zu sehen.
+ws_add: Arbeitsbereich hinzufügen
+ws_connect: Repository verbinden
+ws_title: Neuer Arbeitsbereich
+ws_intro: Ein Arbeitsbereich zeigt die Dokumente aus einem Ordner eines Git-Repositorys.
+ws_name: Name
+ws_url: URL des Git-Repositorys
+ws_branch: Branch
+ws_folder: Dokumentenordner
+ws_folder_note: Relativ zum Stammverzeichnis. Lassen Sie das Feld leer, um das gesamte Repository einzubinden.
+ws_create: Arbeitsbereich hinzufügen
+ws_visibility: Alle Leser dieser Installation und alle MCP-Clients mit Zugriff können diese Dokumente sehen.
+ws_editing: Wer Dokumente bearbeiten darf, darf auch diese bearbeiten. Das gilt auch für bereits erstellte Schlüssel.
+ws_global_writes: MCP-Clients dürfen Dokumente bearbeiten. Das gilt auch für Clients mit dem gemeinsamen Schlüssel.
+ws_second: Sobald es einen zweiten Arbeitsbereich gibt, müssen MCP-Aufrufe ohne Repository einen Arbeitsbereich oder alle Arbeitsbereiche angeben.
+ws_confirming: Die Sitzung für die zentrale Anmeldung und das Repository werden geprüft.
+ws_no_account: Zum Hinzufügen eines Arbeitsbereichs ist ein Konto für die zentrale Anmeldung erforderlich. Dieser Sitzung ist kein solches Konto zugeordnet.
+ws_denied: Es wurde kein Arbeitsbereich hinzugefügt. Ihr Konto ist nicht berechtigt, Arbeitsbereiche hinzuzufügen.
+ws_unavailable: Arbeitsbereiche können derzeit nicht hinzugefügt werden. Versuchen Sie es gleich noch einmal.
+ws_session_ended: "Es wurde kein Arbeitsbereich hinzugefügt: Ihre Sitzung für die zentrale Anmeldung konnte nicht automatisch bestätigt werden. Melden Sie sich an und senden Sie das Formular erneut ab."
+ws_account_changed: "Es wurde kein Arbeitsbereich hinzugefügt: Das Konto oder die Sitzung hat sich geändert. Melden Sie sich an und senden Sie das Formular erneut ab."
+ws_not_confirmed: Diese Anfrage wurde nicht bestätigt. Sie ist abgelaufen oder wurde bereits verwendet. Prüfen Sie die Liste der Arbeitsbereiche, bevor Sie das Formular erneut absenden.
+ws_error_required: Füllen Sie dieses Feld aus.
+ws_error_invalid: Dieser Wert ist ungültig.
+ws_error_taken: Ein anderer Arbeitsbereich hat bereits diesen Namen.
+ws_error_address: Geben Sie eine HTTPS- oder SSH-Adresse des Repositorys ohne Passwort oder Abfrageparameter an, etwa https://git.example.org/team/docs.git oder ssh://git@git.example.org/team/docs.git.
+ws_error_overlap: Ein anderer Arbeitsbereich zeigt bereits diesen Ordner, einen Teil davon oder den übergeordneten Ordner.
+ws_error_excluded: Die Repository-Einstellungen schließen diesen Ordner oder seine Dokumente aus.
+ws_error_unreachable: Das Repository kann nicht gelesen werden. Prüfen Sie die Adresse und den Zugriff des Servers.
+ws_error_empty: Das Repository enthält keine Commits.
+ws_error_branch_missing: Dieser Branch ist im Repository nicht vorhanden.
+ws_error_folder_missing: Dieser Ordner ist im Branch nicht vorhanden.
+ws_error_busy: Andere Repositorys werden gerade geprüft. Versuchen Sie es gleich noch einmal.
+ws_error_timeout: Das Repository hat nicht rechtzeitig geantwortet. Versuchen Sie es erneut.
+ws_state_indexing: Wird indiziert
+ws_state_ready: Bereit
+ws_state_empty: Keine geeigneten Dokumente
+ws_state_folder_missing: Der Ordner ist nicht mehr im Branch vorhanden. Der Server versucht es erneut.
+ws_state_unreachable: Das Repository kann nicht gelesen werden. Der Server versucht es erneut.
+ws_state_index_failed: Die Dokumente konnten nicht indiziert werden. Der Server versucht es erneut.
+ws_open: Dokumente öffnen
+ws_reloads: Diese Seite wird automatisch neu geladen.
+ws_suspended: "Der Arbeitsbereich „{name}“ wird nicht verwendet: {reason}"
+ws_suspended_source_name: Die Konfiguration verwendet den Namen seiner Quelle.
+ws_suspended_id: Die Konfiguration verwendet seine ID.
+ws_suspended_name: Die Konfiguration verwendet seinen Namen.
+ws_suspended_overlap: Sein Ordner überschneidet sich mit einem anderen Arbeitsbereich.
+ws_suspended_address: Die Adresse seines Repositorys kann nicht verwendet werden.
+ws_suspended_excluded: Die Einstellungen seines Repositorys schließen seinen Ordner aus.
+menu: Menü
+pages: Seiten
+repositories: Repositorys
+repository: Repository
+workspace: Arbeitsbereich
+workspaces: Arbeitsbereiche
+workspace_find: Arbeitsbereich suchen
+workspace_none: Keine passenden Arbeitsbereiche.
+workspace_choose: Arbeitsbereich auswählen
+workspace_catalogue: Übersicht der Arbeitsbereiche
+all_workspaces: Alle Arbeitsbereiche
+source: Quelle
+sources: Quellen
+search_all_sources: Alle Quellen
+search_bad_workspace: Dieser Arbeitsbereich existiert nicht oder die Quelle gehört zu einem anderen.
+search_choose_workspace: Wählen Sie einen Arbeitsbereich für die Suche oder durchsuchen Sie alle.
+other: Sonstiges
+corpus_research: Forschung
+corpus_archive: Archiv
+breadcrumbs: Navigationspfad
+on_this_page: Auf dieser Seite
+section_link: Link zu diesem Abschnitt
+user_api_key: API-Schlüssel
+user_oidc: Zentrale Anmeldung
+sign_out: Abmelden
+login_title: Anmelden
+login_key: API-Schlüssel
+login_submit: Anmelden
+login_invalid: Der Schlüssel ist ungültig.
+login_limited: Zu viele Fehlversuche. Versuchen Sie es in einer Minute erneut.
+login_insecure: Die Anmeldung erfordert HTTPS oder eine Loopback-Adresse.
+login_cross_origin: Die Anfrage kam von einer anderen Website und wurde abgelehnt.
+login_expired: Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an.
+login_oidc: Zentral anmelden
+login_oidc_state: Die Anmeldung wurde nicht abgeschlossen. Sie ist abgelaufen oder wurde unter einer anderen Adresse begonnen. Versuchen Sie es erneut.
+login_oidc_failed: Der Identitätsanbieter hat die Anmeldung nicht bestätigt. Versuchen Sie es erneut.
+login_oidc_forbidden: Ihr Konto hat keinen Zugriff auf diese Dokumente.
+login_oidc_unavailable: Der Identitätsanbieter ist derzeit nicht erreichbar. Versuchen Sie es gleich noch einmal.
+login_oidc_cookies: Ihr Browser speichert zu viele Cookies für diese Website. Die zentrale Anmeldung kann daher nicht starten. Öffnen Sie ein privates Fenster oder löschen Sie die Cookies dieser Website und versuchen Sie es erneut.
+login_unavailable: Für die Weboberfläche ist keine Anmeldemethode eingerichtet.
+profile: Profil
+profile_title: Persönliche Zugriffsschlüssel
+profile_no_account: Persönliche Schlüssel sind einem Konto für die zentrale Anmeldung zugeordnet. Dieser Sitzung ist kein solches Konto zugeordnet.
+key_intro: "Ein persönlicher Schlüssel verbindet einen MCP-Client in Ihrem Namen. Der Client sendet ihn im Header X-Api-Key an /mcp. Der Schlüssel gewährt nur die bei der Erstellung ausgewählten Rechte. Er wird ungültig, wenn Ihr Konto den Zugriff verliert."
+key_sign_in_text: Zum Erstellen von Schlüsseln ist eine aktive Sitzung für die zentrale Anmeldung erforderlich. Melden Sie sich an, um eine Sitzung zu starten.
+key_sign_in: Anmelden
+key_create_title: Neuer Schlüssel
+key_create: Schlüssel erstellen
+key_name: Name
+key_name_example: Laptop, Code-Editor
+key_days: Gültigkeit in Tagen (0 bedeutet unbegrenzt)
+key_no_expiry: Kein Ablaufdatum
+key_scopes: Zugriffsrechte
+key_scope_search: Suchen
+key_scope_read: Lesen
+key_scope_edit: Bearbeiten
+key_scopes_note: Suchergebnisse enthalten auch Auszüge aus Dokumenten.
+key_edit_warning: "Achtung: Ein Client mit diesem Schlüssel kann Dokumente in Git erstellen, ändern und löschen. Wählen Sie Suchen und Lesen separat aus, wenn der Schlüssel auch diese Rechte haben soll."
+key_edit_workspaces: Das Bearbeitungsrecht gilt für Dokumente aller vorhandenen und künftigen Arbeitsbereiche.
+key_edit_unavailable: "Nicht verfügbar: Ihr Konto darf mit einem persönlichen Schlüssel keine Dokumente bearbeiten."
+key_edit_denied: Es wurde kein Schlüssel erstellt. Ihr Konto darf mit einem persönlichen Schlüssel keine Dokumente bearbeiten.
+key_edit_blocked: "ungültig: Bearbeiten ist nicht mehr erlaubt"
+key_new_title: Ihr neuer Schlüssel
+key_new_text: Kopieren Sie den Schlüssel jetzt und bewahren Sie ihn sicher auf. Er wird nur einmal angezeigt.
+key_copy: Kopieren
+key_copied: Kopiert
+copy_selected: Markiert, jetzt kopieren
+mcp_url: Adresse des MCP-Servers
+mcp_url_copy: Adresse kopieren
+key_list_title: Ihre Schlüssel
+key_none: Sie haben noch keine Schlüssel.
+key_created: Erstellt
+key_last_used: Zuletzt verwendet
+key_never: nie
+key_expires: Gültig bis
+key_state: Status
+key_active: aktiv
+key_expired: abgelaufen
+key_revoked: widerrufen
+key_revoke: Widerrufen
+key_revoke_text: Clients mit diesem Schlüssel verlieren sofort den Zugriff. Das lässt sich nicht rückgängig machen.
+key_revoke_confirm: Schlüssel widerrufen
+key_form_expired: Das Formular gehört zu einer früheren Sitzung. Es wurde nichts geändert. Versuchen Sie es erneut.
+key_session_ended: "Es wurde kein Schlüssel erstellt: Ihre Sitzung für die zentrale Anmeldung konnte nicht automatisch bestätigt werden. Melden Sie sich an und senden Sie das Formular erneut ab."
+key_account_changed: "Es wurde kein Schlüssel erstellt: Das Konto oder die Sitzung hat sich geändert. Melden Sie sich an und senden Sie das Formular erneut ab."
+key_not_confirmed: Die Anfrage für einen Schlüssel wurde nicht bestätigt. Sie ist abgelaufen oder wurde bereits verwendet. Prüfen Sie die Liste Ihrer Schlüssel, bevor Sie das Formular erneut absenden.
+key_confirming: Ihre Sitzung für die zentrale Anmeldung wird bestätigt. Der Schlüssel wird gleich angezeigt.
+key_continue: Weiter
+key_too_often: Zu viele Versuche. Versuchen Sie es in einer Minute erneut.
+key_invalid: Es wurde kein Schlüssel erstellt. Geben Sie einen einzeiligen Namen und eine gültige Laufzeit an und wählen Sie mindestens ein Zugriffsrecht.
+key_denied: Es wurde kein Schlüssel erstellt. Ihr Konto darf keine persönlichen Schlüssel verwenden.
+key_limit: Es wurde kein Schlüssel erstellt. Sie haben die Höchstzahl an Schlüsseln erreicht. Schlüssel mit entzogenem Bearbeitungsrecht zählen bis zum Ablauf oder Widerruf mit. Widerrufen Sie unten einen Schlüssel, den Sie nicht mehr benötigen.
+key_repeated: Mit diesem Formular wurde bereits ein Schlüssel erstellt. Er kann nicht noch einmal angezeigt werden. Falls Sie ihn nicht gespeichert haben, widerrufen Sie ihn und erstellen Sie einen neuen.
+key_not_found: Dieser Schlüssel ist nicht in Ihrer Liste.
+key_unavailable: Persönliche Schlüssel sind derzeit nicht verfügbar. Versuchen Sie es gleich noch einmal.
+indexing_title: Indizierung läuft
+indexing_text: Die erste Indizierung dieses Repositorys ist noch nicht abgeschlossen. Laden Sie die Seite in Kürze neu.
+empty_title: Das Repository ist leer
+empty_text: In diesem Repository gibt es kein Dokument, das angezeigt werden kann.
+unavailable_title: Das Repository ist nicht verfügbar
+unavailable_text: Die Dokumente können derzeit nicht gelesen werden. Versuchen Sie es nach der nächsten Synchronisierung erneut.
+busy_title: Die Seite ist noch nicht bereit
+busy_text: Der Server formatiert gerade Dokumente. Laden Sie die Seite gleich noch einmal.
+not_found_title: Seite nicht gefunden
+not_found_text: Diese Seite gibt es nicht. Möglicherweise wurde sie verschoben oder gelöscht.
+home: Startseite
+truncated: Die Datei ist zu groß und wird nur teilweise angezeigt.
+binary: Diese Datei ist kein Textdokument.
+render_failed: Die Seite kann nicht formatiert werden und wird als Quelltext angezeigt.
+theme: Helles oder dunkles Design
+diagram_error: Das Diagramm kann nicht gezeichnet werden. Stattdessen wird sein Quelltext angezeigt.
+tree_loading: Wird geladen…
+tree_error: Der Ordner konnte nicht geladen werden. Schließen und öffnen Sie ihn erneut.
+search: Suche
+search_placeholder: Dokumente suchen
+search_title: Suche
+search_scope: Suchbereich
+search_all_repos: Alle Repositorys
+scope_operational: Betrieb
+scope_research: Forschung
+scope_archive: Archiv
+scope_all: Alle
+search_loading: Suche läuft…
+search_none: Keine Ergebnisse.
+search_failed: Die Suche ist derzeit nicht verfügbar. Versuchen Sie es gleich noch einmal.
+search_busy: Zu viele Suchvorgänge laufen gleichzeitig. Versuchen Sie es gleich noch einmal.
+search_too_long: Die Suchanfrage ist zu lang. Verwenden Sie höchstens {limit} Zeichen.
+search_bad_scope: Diesen Suchbereich gibt es nicht.
+search_fts: Einbettungen sind nicht verfügbar. Diese Ergebnisse stammen ausschließlich aus der Volltextsuche.
+search_rerank: Die Neusortierung war nicht verfügbar. Die Reihenfolge entspricht der ursprünglichen Hybridsuche.
+source_stale: "Der Index von {repo} ist möglicherweise veraltet: Letzter erfolgreicher Abruf am {time}."
+source_unknown: Wie aktuell der Index von {repo} ist, ist nicht bekannt.
+found_changed: Diese Datei wurde seit der Indizierung geändert. Der gefundene Text kann abweichen oder fehlen. Deshalb wird die Seite von Anfang an angezeigt.
+found_unmatched: Der gefundene Abschnitt konnte dieser Datei nicht zugeordnet werden. Deshalb wird die Seite von Anfang an angezeigt.
+focus_mode: Lesen ohne Seitenleisten
+chapters: Abschnitt
+chapter_start: Anfang
+all_pages: Alle Artikel
+favourites: Favoriten
+favourite: Zu Favoriten hinzufügen
+favourite_remove: Aus Favoriten entfernen
+recent: Zuletzt geöffnet
+recent_clear: Löschen
+recent_empty: Es wurde noch kein Artikel geöffnet.
+shelf_empty: Fügen Sie einen Artikel über den Stern neben seinem Titel hinzu.
+shelf_note: Diese Listen bleiben in diesem Browser und werden beim Abmelden gelöscht.
+close: Schließen
+interface_language: Sprache der Oberfläche

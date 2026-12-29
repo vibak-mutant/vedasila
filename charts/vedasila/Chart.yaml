@@ -2,7 +2,7 @@ apiVersion: v2
 name: vedasila
 description: Git knowledge base for MCP clients with PostgreSQL and vector search
 type: application
-version: 0.5.1
-appVersion: "1.2.1"
+version: 0.5.2
+appVersion: "1.2.2"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/vibak-mutant/vedasila

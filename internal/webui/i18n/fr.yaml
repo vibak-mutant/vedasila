@@ -1,0 +1,200 @@
+# Interface strings only. Documents are shown as they are written.
+workspace_default: Par défaut
+connect_title: Aucun dépôt connecté
+connect_text: Cet espace de travail est vide. Connectez un dépôt Git pour afficher ses documents ici.
+ws_add: Ajouter un espace de travail
+ws_connect: Connecter un dépôt
+ws_title: Nouvel espace de travail
+ws_intro: Un espace de travail affiche les documents d’un dossier d’un dépôt Git.
+ws_name: Nom
+ws_url: URL du dépôt Git
+ws_branch: Branche
+ws_folder: Dossier des documents
+ws_folder_note: Chemin depuis la racine du dépôt. Laissez ce champ vide pour utiliser tout le dépôt.
+ws_create: Ajouter un espace de travail
+ws_visibility: Ces documents seront visibles par toutes les personnes qui consultent cette installation et par tous les clients MCP qui y ont accès.
+ws_editing: Les personnes autorisées à modifier des documents pourront aussi modifier ceux-ci, y compris avec des clés déjà créées.
+ws_global_writes: La modification est activée pour les clients MCP, y compris ceux qui utilisent la clé partagée.
+ws_second: Dès qu’il y a deux espaces de travail, les appels MCP sans dépôt spécifié doivent indiquer un espace ou demander une recherche dans tous les espaces.
+ws_confirming: Confirmation de votre session d’authentification unique et vérification du dépôt.
+ws_no_account: L’ajout d’un espace de travail nécessite un compte d’authentification unique. Aucun compte de ce type n’est associé à cette session.
+ws_denied: Aucun espace de travail n’a été ajouté. Votre compte n’est pas autorisé à en ajouter.
+ws_unavailable: L’ajout d’espaces de travail est temporairement indisponible. Réessayez dans un instant.
+ws_session_ended: "Aucun espace de travail n’a été ajouté : votre session d’authentification unique n’a pas pu être confirmée automatiquement. Connectez-vous et renvoyez le formulaire."
+ws_account_changed: "Aucun espace de travail n’a été ajouté : le compte ou la session a changé. Connectez-vous et renvoyez le formulaire."
+ws_not_confirmed: Cette demande n’a pas été confirmée. Elle a expiré ou a déjà été utilisée. Consultez la liste des espaces de travail avant de renvoyer le formulaire.
+ws_error_required: Renseignez ce champ.
+ws_error_invalid: Cette valeur ne peut pas être utilisée.
+ws_error_taken: Ce nom est déjà utilisé par un autre espace de travail.
+ws_error_address: "Indiquez l’adresse HTTPS ou SSH d’un dépôt, par exemple https://git.example.org/team/docs.git ou ssh://git@git.example.org/team/docs.git, sans mot de passe ni paramètres de requête."
+ws_error_overlap: Le dossier d’un autre espace de travail correspond à ce dossier, à un de ses sous-dossiers ou à un de ses dossiers parents.
+ws_error_excluded: La configuration de ce dépôt exclut ce dossier ou ses documents.
+ws_error_unreachable: Impossible de lire le dépôt. Vérifiez son adresse et assurez-vous que le serveur y a accès.
+ws_error_empty: Le dépôt ne contient aucun commit.
+ws_error_branch_missing: Cette branche n’existe pas dans le dépôt.
+ws_error_folder_missing: Ce dossier n’existe pas dans la branche.
+ws_error_busy: D’autres dépôts sont en cours de vérification. Réessayez dans un instant.
+ws_error_timeout: Le dépôt n’a pas répondu à temps. Réessayez.
+ws_state_indexing: Indexation en cours
+ws_state_ready: Prêt
+ws_state_empty: Aucun document à indexer
+ws_state_folder_missing: Le dossier n’existe plus dans la branche. Le serveur réessaiera.
+ws_state_unreachable: Impossible de lire le dépôt. Le serveur réessaiera.
+ws_state_index_failed: Impossible d’indexer les documents. Le serveur réessaiera.
+ws_open: Ouvrir les documents
+ws_reloads: Cette page se recharge automatiquement.
+ws_suspended: "L’espace de travail « {name} » est désactivé : {reason}"
+ws_suspended_source_name: la configuration utilise le nom de sa source.
+ws_suspended_id: la configuration utilise son identifiant.
+ws_suspended_name: la configuration utilise son nom.
+ws_suspended_overlap: son dossier recoupe celui d’un autre espace de travail.
+ws_suspended_address: l’adresse de son dépôt ne peut pas être utilisée.
+ws_suspended_excluded: la configuration de son dépôt exclut son dossier.
+menu: Menu
+pages: Pages
+repositories: Dépôts
+repository: Dépôt
+workspace: Espace de travail
+workspaces: Espaces de travail
+workspace_find: Rechercher un espace de travail
+workspace_none: Aucun espace de travail ne correspond.
+workspace_choose: Choisir un espace de travail
+workspace_catalogue: Catalogue des espaces de travail
+all_workspaces: Tous les espaces de travail
+source: Source
+sources: Sources
+search_all_sources: Toutes les sources
+search_bad_workspace: Cet espace de travail n’existe pas ou la source appartient à un autre espace.
+search_choose_workspace: Choisissez un espace de travail ou lancez la recherche dans tous les espaces.
+other: Autre
+corpus_research: Recherche
+corpus_archive: Archives
+breadcrumbs: Fil d’Ariane
+on_this_page: Sur cette page
+section_link: Lien vers cette section
+user_api_key: Clé API
+user_oidc: Authentification unique
+sign_out: Se déconnecter
+login_title: Connexion
+login_key: Clé API
+login_submit: Se connecter
+login_invalid: Cette clé n’est pas valide.
+login_limited: Trop de tentatives ont échoué. Réessayez dans une minute.
+login_insecure: La connexion nécessite HTTPS ou une adresse de bouclage.
+login_cross_origin: La requête a été refusée car elle provient d’un autre site.
+login_expired: Votre session a expiré. Reconnectez-vous.
+login_oidc: Utiliser l’authentification unique
+login_oidc_state: La connexion n’a pas abouti. Le délai a expiré ou elle a été lancée depuis une autre adresse. Réessayez.
+login_oidc_failed: Le fournisseur d’identité n’a pas confirmé la connexion. Réessayez.
+login_oidc_forbidden: Votre compte n’a pas accès à ces documents.
+login_oidc_unavailable: Le fournisseur d’identité est temporairement inaccessible. Réessayez dans un instant.
+login_oidc_cookies: Votre navigateur contient trop de cookies pour ce site. Impossible de lancer l’authentification unique. Ouvrez une fenêtre de navigation privée ou effacez les cookies de ce site, puis réessayez.
+login_unavailable: Aucune méthode de connexion n’est configurée pour l’interface web.
+profile: Profil
+profile_title: Clés d’accès personnelles
+profile_no_account: Les clés personnelles sont liées à un compte d’authentification unique. Aucun compte de ce type n’est associé à cette session.
+key_intro: Une clé personnelle permet à un client MCP de se connecter en votre nom. Le client l’envoie à /mcp dans l’en-tête X-Api-Key. La clé ne donne que les droits choisis à sa création et cesse de fonctionner si votre compte perd l’accès.
+key_sign_in_text: Une session d’authentification unique active est nécessaire pour créer une clé. Connectez-vous pour en ouvrir une.
+key_sign_in: Se connecter
+key_create_title: Nouvelle clé
+key_create: Créer une clé
+key_name: Nom
+key_name_example: Ordinateur portable, éditeur de code
+key_days: Durée de validité en jours (0 pour une durée illimitée)
+key_no_expiry: Sans expiration
+key_scopes: Droits d’accès
+key_scope_search: Recherche
+key_scope_read: Lecture
+key_scope_edit: Modification
+key_scopes_note: Les résultats de recherche contiennent aussi des extraits des documents.
+key_edit_warning: "Attention : un client muni de cette clé peut créer, modifier et supprimer des documents dans Git. Pour autoriser la recherche ou la lecture, sélectionnez ces droits séparément."
+key_edit_workspaces: Le droit de modification s’applique aux documents de tous les espaces de travail actuels et futurs.
+key_edit_unavailable: "Droit indisponible : votre compte ne peut pas modifier de documents avec une clé personnelle."
+key_edit_denied: Aucune clé n’a été créée. Votre compte ne peut pas modifier de documents avec une clé personnelle.
+key_edit_blocked: "Inutilisable : la modification n’est plus autorisée"
+key_new_title: Votre nouvelle clé
+key_new_text: Copiez la clé maintenant et conservez-la en lieu sûr. Elle ne sera affichée qu’une fois.
+key_copy: Copier
+key_copied: Copié
+copy_selected: Le texte est sélectionné. Vous pouvez le copier.
+mcp_url: Adresse du serveur MCP
+mcp_url_copy: Copier l’adresse
+key_list_title: Vos clés
+key_none: Vous n’avez pas encore de clé.
+key_created: Création
+key_last_used: Dernière utilisation
+key_never: jamais
+key_expires: Expiration
+key_state: État
+key_active: valide
+key_expired: expirée
+key_revoked: révoquée
+key_revoke: Révoquer
+key_revoke_text: Les clients qui utilisent cette clé perdent immédiatement l’accès. Cette opération est irréversible.
+key_revoke_confirm: Révoquer la clé
+key_form_expired: Ce formulaire appartient à une session précédente. Aucune modification n’a été effectuée. Réessayez.
+key_session_ended: "Aucune clé n’a été créée : votre session d’authentification unique n’a pas pu être confirmée automatiquement. Connectez-vous et renvoyez le formulaire."
+key_account_changed: "Aucune clé n’a été créée : le compte ou la session a changé. Connectez-vous et renvoyez le formulaire."
+key_not_confirmed: Cette demande de clé n’a pas été confirmée. Elle a expiré ou a déjà été utilisée. Consultez la liste de vos clés avant de renvoyer le formulaire.
+key_confirming: Confirmation de votre session d’authentification unique. La clé s’affichera dans un instant.
+key_continue: Continuer
+key_too_often: Trop de tentatives. Réessayez dans une minute.
+key_invalid: Aucune clé n’a été créée. Indiquez un nom sur une ligne, une durée de validité conforme aux limites et au moins un droit d’accès.
+key_denied: Aucune clé n’a été créée. Votre compte ne peut pas utiliser de clés personnelles.
+key_limit: Aucune clé n’a été créée. Vous avez atteint le nombre maximal de clés. Les clés rendues inutilisables par le retrait du droit de modification comptent jusqu’à leur expiration ou leur révocation. Révoquez une clé dont vous n’avez plus besoin dans la liste ci-dessous.
+key_repeated: Ce formulaire a déjà servi à créer une clé. Elle ne peut pas être affichée à nouveau. Si vous ne l’avez pas conservée, révoquez-la et créez-en une autre.
+key_not_found: Cette clé ne figure pas parmi les vôtres.
+key_unavailable: Les clés personnelles sont temporairement indisponibles. Réessayez dans un instant.
+indexing_title: Indexation en cours
+indexing_text: La première indexation de ce dépôt n’est pas terminée. Rechargez la page dans un instant.
+empty_title: Le dépôt est vide
+empty_text: Ce dépôt ne contient aucun document à afficher.
+unavailable_title: Dépôt indisponible
+unavailable_text: Impossible de lire les documents pour le moment. Réessayez après la prochaine synchronisation.
+busy_title: La page n’est pas encore prête
+busy_text: Le serveur prépare d’autres documents. Rechargez la page dans un instant.
+not_found_title: Page introuvable
+not_found_text: Cette page n’existe pas. Elle a peut-être été déplacée ou supprimée.
+home: Page d’accueil
+truncated: Le fichier est trop volumineux pour être affiché en entier.
+binary: Ce fichier n’est pas un document texte.
+render_failed: Impossible de mettre en forme la page. Le texte source est affiché.
+theme: Thème clair ou sombre
+diagram_error: Impossible d’afficher le diagramme. Son code source est affiché.
+tree_loading: Chargement…
+tree_error: Impossible de charger le dossier. Fermez-le et rouvrez-le.
+search: Rechercher
+search_placeholder: Rechercher des documents
+search_title: Recherche
+search_scope: Périmètre de recherche
+search_all_repos: Tous les dépôts
+scope_operational: Exploitation
+scope_research: Recherche
+scope_archive: Archives
+scope_all: Tout
+search_loading: Recherche en cours…
+search_none: Aucun résultat.
+search_failed: La recherche est temporairement indisponible. Réessayez dans un instant.
+search_busy: Trop de recherches sont en cours. Réessayez dans un instant.
+search_too_long: La requête est trop longue. Utilisez au maximum {limit} caractères.
+search_bad_scope: Ce périmètre de recherche n’existe pas.
+search_fts: Le modèle d’embedding est indisponible. Seuls les résultats de la recherche en texte intégral sont affichés.
+search_rerank: Le reclassement est indisponible. Les résultats suivent l’ordre de la recherche hybride de base.
+source_stale: "L’index de {repo} peut être obsolète : la dernière synchronisation réussie date du {time}."
+source_unknown: Impossible de savoir si l’index de {repo} est à jour.
+found_changed: Ce fichier a changé depuis son indexation. Le texte trouvé a peut-être changé ou disparu. La page s’affiche depuis le début.
+found_unmatched: Impossible de retrouver la section dans ce fichier. La page s’affiche depuis le début.
+focus_mode: Lecture sans panneaux
+chapters: Section
+chapter_start: Début
+all_pages: Tous les articles
+favourites: Favoris
+favourite: Ajouter aux favoris
+favourite_remove: Retirer des favoris
+recent: Articles récents
+recent_clear: Effacer
+recent_empty: Aucun article n’a encore été ouvert.
+shelf_empty: Ajoutez un article en cliquant sur l’étoile à côté de son titre.
+shelf_note: Ces listes sont conservées dans ce navigateur et effacées à la déconnexion.
+close: Fermer
+interface_language: Langue de l’interface

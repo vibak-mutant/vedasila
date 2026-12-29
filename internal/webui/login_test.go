@@ -203,7 +203,7 @@ func TestReturnAfterSignIn(t *testing.T) {
 		t.Errorf("open redirect: %q", w.Header().Get("Location"))
 	}
 	// The form posts to its own address, which keeps the section of the link.
-	lacks(t, b.get("/ui/login").Body.String(), "action=")
+	contains(t, b.get("/ui/login").Body.String(), "<form method=\"post\">\n<label for=\"key\">")
 }
 
 func TestSignOut(t *testing.T) {

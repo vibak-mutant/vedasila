@@ -223,7 +223,7 @@ func TestWorkspaceFormKeepsValuesAndNamesTheMistake(t *testing.T) {
 		if res.StatusCode != http.StatusUnprocessableEntity || s.probed != tc.probed || s.recorded() != 0 {
 			t.Errorf("%s: %d, %d checks, %d recorded", name, res.StatusCode, s.probed, s.recorded())
 		}
-		shows(t, page, tc.message, `value="`+html.EscapeString(form.Get("url"))+`"`, `value="`+html.EscapeString(form.Get("name"))+`"`)
+		shows(t, page, tc.message, `name="return" value="/ui/new-workspace"`, `value="`+html.EscapeString(form.Get("url"))+`"`, `value="`+html.EscapeString(form.Get("name"))+`"`)
 		hides(t, page, "<b>")
 	}
 }

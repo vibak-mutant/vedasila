@@ -391,6 +391,7 @@ func TestProfileRefusesEditingToOthers(t *testing.T) {
 	if err != nil || len(keys) != 0 {
 		t.Errorf("%d keys: %v", len(keys), err)
 	}
+	s.restart(nil) // The five languages exercise all refusal attempts before this check.
 	b.issue(personalkey.DefaultScopes()...)
 }
 

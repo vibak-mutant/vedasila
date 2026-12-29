@@ -61,9 +61,17 @@ func TestHeaderLeavesRoomForSearch(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(account))
 	})
+	s.options.Source = clients()
+	s.restart(nil)
+	_, french := s.reader().signIn().open(s.server.URL+"/ui/r/beta-kb/index.md", "Accept-Language", "fr")
+	contains(t, french, `<html lang="fr">`, `class="client"`, `class="account"`)
+	mux.HandleFunc("GET /french", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(french))
+	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		for _, variant := range []string{"one", "many", "account"} {
+		for _, variant := range []string{"one", "many", "account", "french"} {
 			for _, width := range []int{320, 390, 699, 700, 768, 999, 1000, 1099, 1100, 1440} {
 				fmt.Fprintf(w, `<iframe src="/%s" title="%s" width="%d" height="600" style="border:0"></iframe>`, variant, variant, width)
 			}
@@ -88,7 +96,7 @@ onload = () => {
 		t.Fatalf("browser: %v", err)
 	}
 	rows := regexp.MustCompile(`measured (\w+) (\d+) (\d+) (\d+) (\d+)`).FindAllStringSubmatch(string(out), -1)
-	if len(rows) != 30 {
+	if len(rows) != 40 {
 		t.Fatalf("%d measurements in:\n%s", len(rows), out)
 	}
 	for _, row := range rows {

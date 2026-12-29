@@ -36,7 +36,7 @@ import (
 //go:embed templates/layout.html
 var templateFiles embed.FS
 
-//go:embed static/ui.css static/ui.js static/theme.js static/reader.js static/diagrams.js static/mermaid.min.js.gz
+//go:embed static/favicon.svg static/ui.css static/ui.js static/theme.js static/reader.js static/diagrams.js static/mermaid.min.js.gz
 var staticFiles embed.FS
 
 // The pages load nothing from other origins and run no inline script. Inline
@@ -199,11 +199,17 @@ func (h *Handler) routes() error {
 		}
 		h.handle("GET /ui/static/"+name, "static", asset(body, contentType+"; charset=utf-8"))
 	}
+	icon, err := fs.ReadFile(static, "favicon.svg")
+	if err != nil {
+		return err
+	}
+	h.handle("GET /ui/static/favicon.svg", "static", asset(icon, "image/svg+xml"))
 	diagrams, err := fs.ReadFile(static, "mermaid.min.js.gz")
 	if err != nil {
 		return err
 	}
 	h.handle("GET /ui/static/mermaid.min.js", "static", compressedAsset(diagrams, "text/javascript; charset=utf-8"))
+	h.handle("POST "+languagePath, "other", h.setLanguage)
 	h.handle("GET /ui/login", "login", h.loginForm)
 	h.handle("POST /ui/login", "login", h.login)
 	if h.oidc != nil {

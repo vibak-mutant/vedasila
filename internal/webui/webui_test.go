@@ -407,7 +407,7 @@ func TestMissingPageKeepsNavigation(t *testing.T) {
 			continue
 		}
 		contains(t, w.Body.String(), "Page not found", `<a href="/ui/r/handbook/index.md">Workshop handbook</a>`)
-		lacks(t, w.Body.String(), "<input")
+		lacks(t, w.Body.String(), `type="search"`)
 	}
 	for _, target := range []string{"/ui/tree/handbook/nope", "/ui/tree/handbook/index.md", "/ui/tree/unknown/guides", "/ui/tree/handbook/%2e%2e"} {
 		if w := b.get(target); w.Code != http.StatusNotFound {
@@ -469,8 +469,8 @@ func TestDocumentKinds(t *testing.T) {
 func TestInterfaceLanguage(t *testing.T) {
 	b := visit(t, Options{}).signIn()
 	for header, lang := range map[string]string{
-		"": "en", "en-GB,en;q=0.9": "en", "ru": "ru", "ru-RU,ru;q=0.9,en;q=0.8": "ru", "de-DE,de;q=0.9": "en",
-		"de,ru;q=0.5": "ru", "en;q=0.3,ru;q=0.7": "ru", "ru;q=0": "en", "*": "en", "ru;q=x": "en",
+		"": "en", "en-GB,en;q=0.9": "en", "ru": "ru", "ru-RU,ru;q=0.9,en;q=0.8": "ru", "de-DE,de;q=0.9": "de",
+		"de,ru;q=0.5": "de", "es-MX": "es", "fr-CA": "fr", "en;q=0.3,ru;q=0.7": "ru", "ru;q=0": "en", "*": "en", "ru;q=x": "en",
 	} {
 		if got := language(header); got != lang {
 			t.Errorf("%q: %q", header, got)
