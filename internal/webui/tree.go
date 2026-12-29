@@ -31,18 +31,29 @@ type document struct {
 // node is one entry of the page tree: a page, a link, or a folder or section
 // which holds others.
 type node struct {
-	Title    string
-	URL      string
-	Fragment string // where the children of a folder or section are loaded from
-	Folder   bool
-	Current  bool
-	Open     bool
-	Source   bool // a source of a workspace, with its whole tree below
-	External bool
-	Label    string // of its collection, if it is not operational
-	Children []*node
+	Title     string
+	MenuTitle string // display label for a numbered folder
+	URL       string
+	Fragment  string // where the children of a folder or section are loaded from
+	Folder    bool
+	Current   bool
+	Open      bool
+	Source    bool // a source of a workspace, with its whole tree below
+	External  bool
+	Label     string // of its collection, if it is not operational
+	Children  []*node
 
 	doc document
+}
+
+func folderMenuTitle(name string) string {
+	if len(name) > 3 && name[0] >= '0' && name[0] <= '9' &&
+		name[1] >= '0' && name[1] <= '9' && name[2] == ' ' {
+		if title := strings.TrimSpace(name[3:]); title != "" {
+			return title
+		}
+	}
+	return name
 }
 
 func isMarkdown(name string) bool {
@@ -287,10 +298,17 @@ func (b *treeBuilder) build(dir string) []*node {
 		b.pages = append(b.pages, n)
 		nodes = append(nodes, n)
 	}
+	menuTitles := make(map[string]int, len(folders))
+	for _, name := range folders {
+		menuTitles[folderMenuTitle(name)]++
+	}
 	for _, name := range folders {
 		child := path.Join(dir, name)
 		n := &node{Title: shortTitle(name), Folder: true, Fragment: treeURL(b.repo.Name, child) + b.other,
 			URL: pageURL(b.repo.Name, child) + "/", Label: b.folderLabel(child)}
+		if title := folderMenuTitle(name); title != name && menuTitles[title] == 1 {
+			n.MenuTitle = shortTitle(title)
+		}
 		if b.current == child || strings.HasPrefix(b.current, child+"/") {
 			n.Open = true
 			n.Children = b.build(child)

@@ -234,7 +234,9 @@ The tree on the left follows the folders of the repository, or the
 [menu of `mkdocs.yml`](#menu-from-mkdocsyml) if there is one, and loads a folder
 or section when you open it. The arrow before its name points right while it is
 closed and down while it is open. A page is named after its first level one heading,
-or after its file, unless that menu names it. A name longer than 200 characters,
+or after its file, unless that menu names it. The sidebar hides two-digit sort
+prefixes followed by a space in automatically named folders, keeping prefixes
+where sibling names would become equal. A name longer than 200 characters,
 also that of a file or folder, is cut with an ellipsis in the tree, the
 breadcrumbs, the window title, folder listings, the titles of search results and
 the list of sections. The heading on the page and the address stay whole. The
@@ -308,7 +310,9 @@ The search line in the header lists results while you type, from the second
 character on. Choose the area below it: **Operational**, **Research**,
 **Archive** or **All**, and with several repositories one of them or all.
 Enter opens the results on a page of their own, at `/ui/search`, which also
-works without JavaScript. On phones the line stays in the header.
+works without JavaScript. On wide screens search begins just to the right of
+the sidebar. Hover highlights the field, and its shortcut is shown when there
+is room. On phones the search stays in the header.
 
 The search is that of the [MCP tools](search.md) `search_documents`,
 `search_research`, `search_archive` and `search_all` in their accurate mode: the

@@ -192,8 +192,10 @@ if (searchField) {
   const hint = searchForm.querySelector('kbd');
   hint.textContent = apple ? '⌘ K' : 'Ctrl K';
   hint.hidden = false;
+  searchField.setAttribute('aria-keyshortcuts', apple ? 'Meta+K' : 'Control+K');
   document.addEventListener('keydown', (event) => {
-    if (event.code !== 'KeyK' || event.altKey || event.shiftKey || !(apple ? event.metaKey : event.ctrlKey)) return;
+    if (event.defaultPrevented || event.isComposing || event.code !== 'KeyK' || event.altKey || event.shiftKey ||
+        (apple ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
     searchField.focus();
     searchField.select();

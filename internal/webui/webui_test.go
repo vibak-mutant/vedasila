@@ -356,6 +356,28 @@ func TestPageTreeAndOutline(t *testing.T) {
 	}
 }
 
+func TestNumberedFolderMenu(t *testing.T) {
+	source := handbook()
+	for _, name := range []string{"01 Architecture", "02 Conflicts", "03 Conflicts", "24-7-support", "001 Lab"} {
+		source.files["handbook"]["docs/"+name+"/index.md"] = "# Overview\n"
+	}
+	source.files["handbook"]["docs/01 Architecture/01 Subsystems/intro.md"] = "# Intro\n"
+	b := visit(t, Options{Source: source}).signIn()
+	_, body, _ := b.page("/ui/")
+	for _, label := range []string{"Architecture", "02 Conflicts", "03 Conflicts", "24-7-support", "001 Lab"} {
+		contains(t, body, "<summary>"+chevron+label+"</summary>")
+	}
+	lacks(t, body, "<summary>"+chevron+"01 Architecture</summary>")
+	contains(t, body, `data-fragment="/ui/tree/handbook/01%20Architecture"`)
+
+	fragment := b.get("/ui/tree/handbook/01%20Architecture")
+	if fragment.Code != http.StatusOK {
+		t.Fatalf("fragment: %d", fragment.Code)
+	}
+	contains(t, fragment.Body.String(), "<summary>"+chevron+"Subsystems</summary>",
+		`href="/ui/r/handbook/01%20Architecture/index.md"`)
+}
+
 func TestStartPage(t *testing.T) {
 	for _, tc := range []struct {
 		files map[string]string

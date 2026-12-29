@@ -1,6 +1,6 @@
 /* The page is complete without a script. The palette is the first five colours;
    the others follow from them or carry a meaning of their own. */
-:root{color-scheme:light dark;--top-height:64px;--sans:Arial,"Helvetica Neue",sans-serif;
+:root{color-scheme:light dark;--top-height:64px;--nav-width:270px;--header-inset:20px;--sans:Arial,"Helvetica Neue",sans-serif;
 --bg:light-dark(#f7f8f7,#191c23);--side:light-dark(#ebeceb,#262930);--fg:light-dark(#23272f,#f1f1f3);--muted:light-dark(#60616a,#b8b9c0);--accent:light-dark(#376957,#8bcbb2);
 --on-accent:light-dark(#fff,#191c23);--code:var(--side);--line:color-mix(in srgb,var(--fg) 13%,transparent);--wash:color-mix(in srgb,var(--accent) 12%,var(--bg));--active:color-mix(in srgb,var(--accent) 18%,var(--bg));--stripe:color-mix(in srgb,var(--fg) 2.5%,transparent);--warn:light-dark(#f4ebc8,#423a1e);
 --hl-keyword:light-dark(#a40e26,#ff7b72);--hl-string:light-dark(#0a3069,#a5d6ff);--hl-comment:light-dark(#57606a,#9aa3ad);--hl-number:light-dark(#0550ae,#79c0ff);--hl-name:light-dark(#6639ba,#d2a8ff);--hl-tag:light-dark(#0e5c27,#7ee787);--hl-variable:light-dark(#8a4100,#ffa657);--hl-deleted:light-dark(#ffebe9,#4a1d1f);--hl-inserted:light-dark(#dafbe1,#12361f)}
@@ -19,7 +19,8 @@ button:disabled{opacity:.4;cursor:default}
 .ic{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
 .logo{width:28px;height:29px;flex:none;color:var(--accent)}
 
-header.top{position:sticky;top:0;z-index:5;display:flex;gap:10px;align-items:center;height:var(--top-height);padding:0 20px;border-bottom:1px solid var(--line);background:var(--bg);white-space:nowrap}
+header.top{position:sticky;top:0;z-index:5;display:flex;gap:10px;align-items:center;height:var(--top-height);padding:0 var(--header-inset);border-bottom:1px solid var(--line);background:var(--bg);white-space:nowrap}
+.top-context{display:contents}
 header .brand{display:flex;align-items:center;gap:9px;flex:none;font-size:20px;font-weight:700;letter-spacing:-.95px;color:inherit;text-decoration:none}
 header .repos{min-width:0}
 header .spacer{flex:1 1 0}
@@ -50,9 +51,11 @@ body.login .language form{left:0;right:auto}
 .search{position:relative;flex:1 1 320px;min-width:240px;max-width:420px}
 .search>.ic{position:absolute;left:11px;top:50%;translate:0 -50%;color:var(--muted);pointer-events:none}
 .search input[type=search]{width:100%;padding:8px 11px 8px 36px;font-size:14px;background:var(--side)}
+.search input[type=search]:hover{border-color:var(--accent);background:var(--bg)}
+.search input[type=search]:focus{border-color:var(--accent);background:var(--bg);outline:2px solid var(--accent);outline-offset:2px}
 .search input::placeholder{color:var(--muted);opacity:1}
 .search>kbd{display:none;position:absolute;right:10px;top:50%;translate:0 -50%;padding:1px 5px;border:1px solid var(--line);border-radius:4px;font:12px var(--sans);color:var(--muted);pointer-events:none}
-.search:focus-within>kbd,.search:has(input:not(:placeholder-shown))>kbd{visibility:hidden}
+.search:focus-within>kbd,.search:has(>input[type=search]:not(:placeholder-shown))>kbd{visibility:hidden}
 .search-panel{position:fixed;z-index:7;top:calc(var(--top-height) + 6px);left:50%;transform:translateX(-50%);width:min(640px,calc(100vw - 16px));max-height:calc(100vh - var(--top-height) - 18px);max-height:calc(100dvh - var(--top-height) - 18px);overflow:auto;overscroll-behavior:contain;padding:14px;white-space:normal;background:var(--bg);border:1px solid var(--line);border-radius:17px;box-shadow:0 20px 60px #191c2340}
 .scopes{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px;padding:0;border:0;min-width:0}
 .scopes label{position:relative;cursor:pointer}
@@ -77,8 +80,8 @@ article :is(h1,h2,h3,h4,h5,h6):target{background:var(--warn);border-radius:4px}
 
 /* Workspaces: the name in the header, the switcher above the tree with its
    search line, and the catalogue. */
-.top>.client{flex:0 100 auto;min-width:56px;max-width:220px;padding:4px 10px;border-left:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;color:inherit;font-weight:600}
-.top>.client:hover{color:var(--accent);text-decoration:none}
+.top-context>.client{flex:0 100 auto;min-width:56px;max-width:220px;padding:4px 10px;border-left:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;color:inherit;font-weight:600}
+.top-context>.client:hover{color:var(--accent);text-decoration:none}
 nav.tree .spaces{position:sticky;top:-8px;z-index:3;margin:-16px -10px 6px;padding:16px 10px 8px;background:var(--side)}
 nav.tree .spaces summary{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--fg);font-weight:600;list-style:none;white-space:nowrap}
 nav.tree .spaces summary:hover{border-color:var(--accent)}
@@ -138,7 +141,7 @@ nav.tree .source>div>ul{padding-left:0}
 .top>.burger{display:none}
 .drawer-only{display:none}
 
-.layout{display:grid;grid-template:"nav main toc"/270px minmax(0,1fr) 230px;align-items:start}
+.layout{display:grid;grid-template:"nav main toc"/var(--nav-width) minmax(0,1fr) 230px;align-items:start}
 nav.tree,aside.toc{position:sticky;top:var(--top-height);height:calc(100vh - var(--top-height));height:calc(100dvh - var(--top-height));overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 nav.tree{grid-area:nav;background:var(--side);border-right:1px solid var(--line);padding:16px 10px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}
 nav.tree ul{list-style:none;margin:0;padding-left:12px}
@@ -146,16 +149,15 @@ nav.tree>ul,nav.tree .repos ul{padding-left:0}
 nav.tree summary{cursor:pointer;padding:7px 8px;border-radius:7px;color:var(--muted)}
 nav.tree details[data-fragment][open]>summary{color:var(--fg)}
 /* The arrow of a folder replaces the marker of the browser; Safari has its own. */
-nav.tree details[data-fragment]>summary{display:block;position:relative;padding-left:26px;list-style:none}
+nav.tree details[data-fragment]>summary{display:block;position:relative;padding-inline:8px 32px;list-style:none;font-weight:700}
 nav.tree details[data-fragment]>summary::-webkit-details-marker{display:none}
-nav.tree .chevron{position:absolute;left:8px;top:8px;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;color:var(--muted);transition:transform .16s ease,color .16s ease}
+nav.tree .chevron{position:absolute;inset-inline-end:8px;top:8px;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;color:var(--muted);transition:transform .16s ease,color .16s ease}
 nav.tree details[data-fragment][open]>summary>.chevron{color:var(--accent);transform:rotate(90deg)}
 @media (prefers-reduced-motion:reduce){nav.tree .chevron{transition:none}}
 nav.tree li>a{display:block;padding:7px 9px;border-radius:7px;color:inherit;text-decoration:none}
-/* The name of a page in a folder starts where the names of its sibling folders do. */
-nav.tree details[data-fragment] li>a{margin-left:17px}
-nav.tree li>a:hover,nav.tree details[data-fragment]>summary:hover{background:var(--wash);color:var(--accent)}
-nav.tree a[aria-current=page]{background:var(--active);color:var(--accent);font-weight:600}
+nav.tree details[data-fragment]>div>ul{margin-inline-start:8px;padding-inline-start:8px;border-inline-start:1px solid var(--line)}
+nav.tree li>a:hover,nav.tree details[data-fragment]>summary:hover{background:var(--wash);color:var(--accent);text-decoration:none}
+nav.tree a[aria-current=page],nav.tree a[aria-current=page]:hover{background:var(--accent);color:var(--on-accent);font-weight:600}
 nav.tree a.external::after{content:" ↗";color:var(--muted)}
 .shelf-open{width:100%;margin:0 0 10px;padding:7px 9px;font-size:13px}
 .corpus{display:inline-block;padding:0 6px;border:1px solid var(--line);border-radius:9px;background:var(--warn);color:var(--fg);font:400 11px/1.5 var(--sans);letter-spacing:0;vertical-align:middle;white-space:nowrap}
@@ -344,14 +346,19 @@ body.login .notice{margin:0 0 16px}
 body.login a.button{display:block;border:1px solid var(--line);border-radius:7px;padding:9px 12px;text-align:center}
 body.login p+form{margin-top:24px}
 
-@media (min-width:1100px){
+@media (min-width:1024px){
+.top:has(>.search)>.top-context{display:flex;flex:0 0 calc(var(--nav-width) - var(--header-inset));align-items:center;gap:inherit;min-width:0}
+}
+@media (min-width:1024px) and (hover:hover) and (pointer:fine){
 .search>kbd{display:block}
+.search:has(>kbd:not([hidden])) input[type=search]:placeholder-shown:not(:focus){padding-right:66px}
 }
 @media (min-width:1400px){
 .account span{display:inline}
 }
 @media (max-width:1099px){
-.layout{grid-template:"nav main"/250px minmax(0,1fr)}
+:root{--nav-width:250px}
+.layout{grid-template:"nav main"/var(--nav-width) minmax(0,1fr)}
 aside.toc{display:none}
 .inline-toc{display:block}
 [data-scripted] .chapters{display:block}
@@ -363,19 +370,19 @@ header.top{gap:8px;padding:0 12px}
 }
 @media (max-width:850px){
 header.top:has(>.account,.client) .brand span{display:none}
-header.top:has(>.client){gap:7px}
-header.top:has(>.client) .logout button{padding-inline:5px}
+header.top:has(.top-context>.client){gap:7px}
+header.top:has(.top-context>.client) .logout button{padding-inline:5px}
 }
 @media (max-width:699px){
 .layout{grid-template:"main"/minmax(0,1fr)}
 header.top{padding:0 10px}
-header.top>:not(.burger,.search){display:none}
+header.top>:not(.burger,.search,.top-context),.top-context>:not(.client){display:none}
 .search{min-width:0;max-width:none}
 /* The name of the workspace takes a line of its own below the search. */
-:root:has(.top>.client){--top-height:92px}
-header.top:has(>.client){flex-wrap:wrap;align-content:center;row-gap:6px}
-header.top:has(>.client)>.search{flex:1 1 170px;min-width:0}
-header.top>a.client{display:block;order:9;flex:1 0 100%;max-width:none;padding:0 4px;border:0;font-size:13px;line-height:18px;color:var(--muted)}
+:root:has(.top-context>.client){--top-height:92px}
+header.top:has(.top-context>.client){flex-wrap:wrap;align-content:center;row-gap:6px}
+header.top:has(.top-context>.client)>.search{flex:1 1 170px;min-width:0}
+.top-context>a.client{display:block;order:9;flex:1 0 100%;max-width:none;padding:0 4px;border:0;font-size:13px;line-height:18px;color:var(--muted)}
 .top>.burger{display:inline-flex}
 nav.tree{display:none;position:fixed;z-index:4;top:var(--top-height);bottom:0;left:0;width:85%;height:auto}
 body.drawer nav.tree{display:block}
@@ -390,8 +397,8 @@ main{padding:0 14px 50px}
 th,td{padding:8px}
 }
 @media (min-width:480px) and (max-width:699px){
-header.top>.brand{display:flex}
-header.top>.brand span{display:none}
+.top-context>.brand{display:flex}
+.top-context>.brand span{display:none}
 }
 @media (max-width:560px){
 .layers{right:-4%;width:30%}

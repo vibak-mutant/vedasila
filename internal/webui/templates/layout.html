@@ -22,6 +22,7 @@
 <body{{if .Catalogue}} class="catalogue"{{end}} data-reader="{{if .SignedIn}}{{.Reader}}{{else}}open{{end}}"{{with .Shelf}} data-workspace="{{.}}"{{end}}{{if .Address}} data-address="{{.Address}}" data-title="{{.Title}}"{{end}}>
 <header class="top">
 <button type="button" class="burger" aria-expanded="false" aria-label="{{.T.menu}}">{{template "icon-menu"}}</button>
+<div class="top-context">
 <a class="brand" href="/ui/">{{template "logo"}}<span>VedaSila</span></a>
 {{- with .Workspace}}
 <a class="client" href="{{.URL}}" title="{{$.T.workspace}}: {{.Name}}"><span class="sr">{{$.T.workspace}}: </span>{{.Name}}</a>
@@ -29,6 +30,7 @@
 {{- if .Repos}}
 {{template "repos" .}}
 {{- end}}
+</div>
 {{- with .Search}}
 {{template "search" .}}
 {{- end}}
@@ -386,7 +388,7 @@
 <ul>
 {{- range .}}
 {{- if .Folder}}
-<li><details{{if .Source}} class="source"{{end}} data-fragment="{{.Fragment}}"{{if .Open}} open{{end}}><summary>{{template "chevron"}}{{.Title}}{{template "mark" .Label}}</summary><div>{{if .Open}}{{template "nodes" .Children}}{{end}}</div></details></li>
+<li><details{{if .Source}} class="source"{{end}} data-fragment="{{.Fragment}}"{{if .Open}} open{{end}}><summary>{{template "chevron"}}{{or .MenuTitle .Title}}{{template "mark" .Label}}</summary><div>{{if .Open}}{{template "nodes" .Children}}{{end}}</div></details></li>
 {{- else if .External}}
 <li><a class="external" href="{{.URL}}" rel="noopener noreferrer">{{.Title}}</a></li>
 {{- else}}

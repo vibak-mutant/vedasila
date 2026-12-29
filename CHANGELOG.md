@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.2.4 - 2026-12-29
 
+- The document tree has right-side disclosure indicators, clearer nesting and a solid highlight for the current document. Automatically named folders hide numeric sort prefixes in the sidebar.
+- Document search aligns with the sidebar on desktop. Hover highlights the input, and the shortcut appears when there is room for it.
+- CI checks local links and Markdown anchors in the product documentation.
 - Without personal keys, the Sign out button shows the reader's name in its tooltip.
 - Search describes a Deployment or StatefulSet without `spec.replicas` as having one replica instead of none. Files already indexed keep their description until they change or are indexed anew.
 
