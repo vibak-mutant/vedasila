@@ -48,7 +48,7 @@ services:
     command: ['ollama show "$$OLLAMA_MODEL" >/dev/null 2>&1 || exec ollama pull "$$OLLAMA_MODEL"']
 
   demo:
-    image: ghcr.io/vibak-mutant/vedasila-demo:1.2.2
+    image: ghcr.io/vibak-mutant/vedasila-demo:1.2.3
     depends_on:
       credentials:
         condition: service_completed_successfully
@@ -61,7 +61,7 @@ services:
       retries: 15
 
   vedasila:
-    image: ghcr.io/vibak-mutant/vedasila:1.2.2
+    image: ghcr.io/vibak-mutant/vedasila:1.2.3
     depends_on:
       credentials:
         condition: service_completed_successfully

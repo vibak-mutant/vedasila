@@ -16,7 +16,7 @@ With Helm 3 and a default Kubernetes StorageClass, install the public chart:
 
 ```sh
 helm upgrade --install vedasila oci://ghcr.io/vibak-mutant/charts/vedasila \
-  --version 0.5.2 --namespace vedasila --create-namespace \
+  --version 0.5.3 --namespace vedasila --create-namespace \
   --wait --timeout 30m
 kubectl -n vedasila port-forward svc/vs-vedasila 8000:8000
 ```
@@ -68,6 +68,8 @@ To check the same source yourself, open the [web interface](http://127.0.0.1:800
 sign in with the API key and choose **Assembly guide** in the tree, or search
 for it in the header. The [web interface](docs/web.md) shows tables, highlighted code, admonitions, Mermaid diagrams and pictures, in
 a light or dark theme.
+
+With [single sign-on](docs/web.md#single-sign-on), hover over **Profile** to see the name supplied by your identity provider.
 
 ![VedaSila showing the assembly guide of the sample handbook](docs/images/web.png)
 

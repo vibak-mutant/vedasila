@@ -44,8 +44,6 @@ body.login .language form{left:0;right:auto}
 
 .top>.github,.drawer-only .github{display:inline-flex;align-items:center;flex:none;gap:8px;padding:7px 9px;border-radius:7px;color:inherit;transition:background .16s}
 .top>.github:hover,.drawer-only .github:hover{background:var(--wash);color:var(--accent);text-decoration:none}
-/* Where the header is short of room the name of the reader gives way first. */
-.user{flex:0 1000 auto;min-width:48px;max-width:200px;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
 
 /* The search line with its dropdown, and the page of results. */
 .sr{position:absolute;width:1px;height:1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -361,7 +359,6 @@ aside.toc{display:none}
 [data-scripted] .inline-toc{display:none}
 }
 @media (max-width:999px){
-.user{display:none}
 header.top{gap:8px;padding:0 12px}
 }
 @media (max-width:850px){

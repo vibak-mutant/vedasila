@@ -98,7 +98,7 @@ func TestProfileIssuesAndRevokes(t *testing.T) {
 	s, service, _ := newKeySite(t)
 	b := s.reader().signIn()
 	_, page := b.get(oidcPage)
-	shows(t, page, `<a href="/ui/profile">Profile</a>`)
+	shows(t, page, `<a href="/ui/profile" title="ada.reader">Profile</a>`)
 	form := b.form()
 	form.Set("days", "0")
 	_, page = b.get(profilePath)

@@ -612,9 +612,10 @@ func (c *oidcClient) finish(ctx context.Context, code string, flow oidcFlow) (st
 		return session{}, refusedIDToken
 	}
 	var identity struct {
-		AuthorizedParty   string `json:"azp"`
-		PreferredUsername string `json:"preferred_username"`
-		Email             string `json:"email"`
+		AuthorizedParty   string          `json:"azp"`
+		Name              json.RawMessage `json:"name"`
+		PreferredUsername string          `json:"preferred_username"`
+		Email             string          `json:"email"`
 	}
 	if err := idToken.Claims(&identity); err != nil ||
 		// OpenID Connect Core 3.1.3.7: among several audiences azp names the client.
@@ -643,7 +644,10 @@ func (c *oidcClient) finish(ctx context.Context, code string, flow oidcFlow) (st
 			started.Subject = claims.Subject
 		}
 	}
-	for _, name := range []string{claims.PreferredUsername, identity.PreferredUsername, claims.Email, identity.Email} {
+	// An optional display claim must not affect sign-in.
+	var fullName string
+	_ = json.Unmarshal(identity.Name, &fullName)
+	for _, name := range []string{fullName, claims.PreferredUsername, identity.PreferredUsername, claims.Email, identity.Email} {
 		if started.User = displayName(name); started.User != "" {
 			break
 		}

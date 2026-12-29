@@ -1,6 +1,6 @@
 # VedaSila on Kubernetes
 
-Chart 0.5.2 runs VedaSila 1.2.2. By default it provisions PostgreSQL 17 with pgvector, a CPU Ollama server and two persistent volumes. The application itself is stateless. No Atlas server or Kubernetes operator is required. The bundled services are single-instance deployments for a trusted environment. PostgreSQL uses the bootstrap administrator and an unencrypted cluster connection. Ollama has no API authentication. Restrict access with network policies. For production consider managed services with backups, TLS and failover.
+Chart 0.5.3 runs VedaSila 1.2.3. By default it provisions PostgreSQL 17 with pgvector, a CPU Ollama server and two persistent volumes. The application itself is stateless. No Atlas server or Kubernetes operator is required. The bundled services are single-instance deployments for a trusted environment. PostgreSQL uses the bootstrap administrator and an unencrypted cluster connection. Ollama has no API authentication. Restrict access with network policies. For production consider managed services with backups, TLS and failover.
 
 ## Install from a checkout
 

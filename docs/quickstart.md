@@ -20,8 +20,8 @@ The demo requires no local image builds.
 
 | Service | Image |
 | --- | --- |
-| Engine | `ghcr.io/vibak-mutant/vedasila:1.2.2` |
-| Sample Git server | `ghcr.io/vibak-mutant/vedasila-demo:1.2.2` |
+| Engine | `ghcr.io/vibak-mutant/vedasila:1.2.3` |
+| Sample Git server | `ghcr.io/vibak-mutant/vedasila-demo:1.2.3` |
 
 The sample server serves three Markdown documents from a temporary
 read-only HTTPS Git remote. Its certificate is trusted only

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3 - 2026-12-29
+
+- The Profile tooltip shows the name supplied by single sign-on, with the username as a fallback. The header only shows the Profile label.
+
 ## 1.2.2 - 2026-12-29
 
 - The web interface adds Spanish, French and German, with a language switcher and a favicon.

@@ -97,6 +97,9 @@ VEDASILA_WEB_OIDC_GROUP=kb-readers
   audience mapper.
 - Allow the client the scopes of `OAUTH_REQUIRED_SCOPES`. The interface requests
   them together with `openid`.
+- To show the reader's full name in the Profile tooltip, include the `name`
+  claim in the ID token. If it is absent or blank, the tooltip falls back to the
+  username or email. The tooltip is populated when the reader signs in.
 - For `VEDASILA_WEB_OIDC_GROUP` the access token must list the groups in the
   claim `groups`. The name has to match exactly. A Keycloak group mapper with
   the full path gives `/kb-readers`, not `kb-readers`.

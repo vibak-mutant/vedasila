@@ -38,9 +38,8 @@
 {{template "language" .}}
 <a class="github" href="https://github.com/vibak-mutant/vedasila" rel="noopener noreferrer" title="GitHub" aria-label="GitHub">{{template "icon-github"}}</a>
 {{- if .SignedIn}}
-<span class="user" title="{{.User}}">{{.User}}</span>
 {{- if .Account}}
-<a class="account" href="/ui/profile" title="{{.T.profile}}" aria-label="{{.T.profile}}">{{template "icon-person"}}<span>{{.T.profile}}</span></a>
+<a class="account" href="/ui/profile" title="{{.User}}" aria-label="{{.T.profile}}">{{template "icon-person"}}<span>{{.T.profile}}</span></a>
 {{- end}}
 <form class="logout" method="post" action="/ui/logout"><button type="submit">{{.T.sign_out}}</button></form>
 {{- end}}
@@ -66,7 +65,7 @@
 </div>
 <div class="drawer-only"><a class="github" href="https://github.com/vibak-mutant/vedasila" rel="noopener noreferrer">{{template "icon-github"}}GitHub</a></div>
 {{- if .Account}}
-<p class="drawer-only"><a href="/ui/profile">{{.T.profile}}</a></p>
+<p class="drawer-only"><a href="/ui/profile" title="{{.User}}">{{.T.profile}}</a></p>
 {{- end}}
 {{- if .SignedIn}}
 <form class="drawer-only logout" method="post" action="/ui/logout"><button type="submit">{{.T.sign_out}}</button></form>

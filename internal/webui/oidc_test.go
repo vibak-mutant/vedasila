@@ -376,7 +376,8 @@ func TestOIDCSignInReturnsToRequestedPage(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("page: %d", res.StatusCode)
 	}
-	shows(t, body, "Check the bracket.", `<span class="user" title="ada.reader">ada.reader</span>`)
+	shows(t, body, "Check the bracket.")
+	hides(t, body, "ada.reader")
 
 	// Who is signed in goes straight to the page.
 	if at := b.redirect(oidcPath + "?next=" + url.QueryEscape(page)); at != page {
@@ -922,7 +923,7 @@ func TestOIDCNotConfigured(t *testing.T) {
 		}
 	}
 	b.signIn()
-	shows(t, b.get(oidcPage).Body.String(), `<span class="user" title="API key">API key</span>`)
+	hides(t, b.get(oidcPage).Body.String(), `class="user"`, `class="account"`)
 	if w := b.get(oidcPath); w.Code != http.StatusNotFound {
 		t.Errorf("route without the setting: %d", w.Code)
 	}
@@ -1032,14 +1033,28 @@ func TestOIDCSpeaksRussian(t *testing.T) {
 }
 
 func TestOIDCReaderName(t *testing.T) {
-	s := newSite(t)
-	s.provider.Name = `<script>alert("x")</script>`
+	s, _, _ := newKeySite(t)
+	s.provider.EditIDToken = func(c jwt.MapClaims) { c["name"] = "Ada Lovelace" }
 	_, body := s.reader().signIn().get(oidcPage)
-	shows(t, body, `<span class="user" title="&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;">&lt;script&gt;`)
+	shows(t, body, `class="account" href="/ui/profile" title="Ada Lovelace" aria-label="Profile"`)
+	hides(t, body, "ada.reader", ">Ada Lovelace<", `class="user"`)
+
+	s.provider.EditIDToken = func(c jwt.MapClaims) { c["name"] = `<script>alert("x")</script>` }
+	_, body = s.reader().signIn().get(oidcPage)
+	shows(t, body, `title="&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;"`)
 	hides(t, body, "<script>alert")
+
+	for _, claim := range []any{"  ", []string{"Ada Lovelace"}} {
+		s.provider.EditIDToken = func(c jwt.MapClaims) { c["name"] = claim }
+		_, body = s.reader().signIn().get(oidcPage)
+		shows(t, body, `class="account" href="/ui/profile" title="ada.reader" aria-label="Profile"`)
+		hides(t, body, ">ada.reader<")
+	}
+
+	s.provider.EditIDToken = nil
 	s.provider.Name = ""
 	_, body = s.reader().signIn().get(oidcPage)
-	shows(t, body, `<span class="user" title="Single sign-on">Single sign-on</span>`)
+	shows(t, body, `class="account" href="/ui/profile" title="Single sign-on" aria-label="Profile"`)
 	for in, want := range map[string]string{
 		" ada ":                     "ada",
 		"a\u202eb\x00\nc":           "abc",
