@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Without personal keys, the Sign out button shows the reader's name in its tooltip.
+- Search describes a Deployment or StatefulSet without `spec.replicas` as having one replica instead of none. Files already indexed keep their description until they change or are indexed anew.
+
 ## 1.2.3 - 2026-12-29
 
 - The Profile tooltip shows the name supplied by single sign-on, with the username as a fallback. The header only shows the Profile label.

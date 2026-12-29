@@ -376,8 +376,8 @@ func TestOIDCSignInReturnsToRequestedPage(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("page: %d", res.StatusCode)
 	}
-	shows(t, body, "Check the bracket.")
-	hides(t, body, "ada.reader")
+	shows(t, body, "Check the bracket.", `<button type="submit" title="ada.reader">`)
+	hides(t, body, ">ada.reader<")
 
 	// Who is signed in goes straight to the page.
 	if at := b.redirect(oidcPath + "?next=" + url.QueryEscape(page)); at != page {
@@ -1030,6 +1030,16 @@ func TestOIDCSpeaksRussian(t *testing.T) {
 	}
 	_, body := s.reader().get("/ui/login?refused=reason-marker")
 	hides(t, body, "reason-marker", `role="alert"`)
+}
+
+// Without personal keys there is no Profile link, so the button to sign out
+// tells who is signed in.
+func TestOIDCReaderNameWithoutProfile(t *testing.T) {
+	s := newSite(t)
+	s.provider.EditIDToken = func(c jwt.MapClaims) { c["name"] = "Ada Lovelace" }
+	_, body := s.reader().signIn().get(oidcPage)
+	shows(t, body, `<button type="submit" title="Ada Lovelace">`)
+	hides(t, body, `class="account"`, ">Ada Lovelace<")
 }
 
 func TestOIDCReaderName(t *testing.T) {

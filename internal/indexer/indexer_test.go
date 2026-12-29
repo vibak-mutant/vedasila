@@ -183,6 +183,24 @@ func TestIsAnsibleTasksFalse(t *testing.T) {
 	}
 }
 
+func TestDescribeWorkloadReplicas(t *testing.T) {
+	t.Parallel()
+	for spec, want := range map[string]string{
+		"spec: {}":                ", 1 replica.",
+		"spec:\n  replicas:":      ", 1 replica.",
+		"spec:\n  replicas: null": ", 1 replica.",
+		"spec:\n  replicas: 0":    ", 0 replicas.",
+		"spec:\n  replicas: 3":    ", 3 replicas.",
+	} {
+		for _, kind := range []string{"Deployment", "StatefulSet"} {
+			got := describeK8sDoc("apiVersion: apps/v1\nkind: " + kind + "\nmetadata:\n  name: api\n" + spec + "\n")
+			if !strings.Contains(got, want) {
+				t.Errorf("%s with %q: %q, want %q", kind, spec, got, want)
+			}
+		}
+	}
+}
+
 func TestPreprocessYAMLDeployment(t *testing.T) {
 	t.Parallel()
 	content := `apiVersion: apps/v1

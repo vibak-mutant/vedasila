@@ -15,7 +15,7 @@ import (
 	"github.com/vibak-mutant/vedasila/internal/indexer"
 )
 
-// The search line keeps a usable width whatever the names beside it. Only a
+// The search line keeps a usable width whatever stands beside it. Only a
 // browser can tell: set CHROME_PATH to Chrome or Chromium to run this test.
 func TestHeaderLeavesRoomForSearch(t *testing.T) {
 	chrome := os.Getenv("CHROME_PATH")
@@ -81,7 +81,7 @@ onload = () => {
   for (const frame of document.querySelectorAll('iframe')) {
     const doc = frame.contentDocument, header = doc.querySelector('header.top');
     const width = (selector) => Math.round(header.querySelector(selector).getBoundingClientRect().width);
-    document.querySelector('pre').textContent += ['measured', frame.title, frame.width, width('input[type=search]'), width('.user'), header.scrollWidth].join(' ') + '\n';
+    document.querySelector('pre').textContent += ['measured', frame.title, frame.width, width('input[type=search]'), header.scrollWidth].join(' ') + '\n';
   }
 };
 </script>`)
@@ -95,19 +95,19 @@ onload = () => {
 	if err != nil {
 		t.Fatalf("browser: %v", err)
 	}
-	rows := regexp.MustCompile(`measured (\w+) (\d+) (\d+) (\d+) (\d+)`).FindAllStringSubmatch(string(out), -1)
+	rows := regexp.MustCompile(`measured (\w+) (\d+) (\d+) (\d+)`).FindAllStringSubmatch(string(out), -1)
 	if len(rows) != 40 {
 		t.Fatalf("%d measurements in:\n%s", len(rows), out)
 	}
 	for _, row := range rows {
-		var n [4]int
+		var n [3]int
 		for i := range n {
 			n[i], _ = strconv.Atoi(row[i+2])
 		}
-		width, search, user, content := n[0], n[1], n[2], n[3]
-		t.Logf("%s, %d px: search %d, name %d", row[1], width, search, user)
-		if search < 235 || content > width || (user > 0) != (width >= 1000) {
-			t.Errorf("%s, %d px: search %d, name %d, content %d", row[1], width, search, user, content)
+		width, search, content := n[0], n[1], n[2]
+		t.Logf("%s, %d px: search %d", row[1], width, search)
+		if search < 235 || content > width {
+			t.Errorf("%s, %d px: search %d, content %d", row[1], width, search, content)
 		}
 	}
 }

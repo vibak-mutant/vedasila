@@ -97,9 +97,10 @@ VEDASILA_WEB_OIDC_GROUP=kb-readers
   audience mapper.
 - Allow the client the scopes of `OAUTH_REQUIRED_SCOPES`. The interface requests
   them together with `openid`.
-- To show the reader's full name in the Profile tooltip, include the `name`
-  claim in the ID token. If it is absent or blank, the tooltip falls back to the
-  username or email. The tooltip is populated when the reader signs in.
+- To show the reader's full name in a tooltip, include the `name` claim in the
+  ID token. If it is absent or blank, the tooltip falls back to the username or
+  email. It is the tooltip of **Profile**, or of **Sign out** where personal keys
+  are not configured, and is populated when the reader signs in.
 - For `VEDASILA_WEB_OIDC_GROUP` the access token must list the groups in the
   claim `groups`. The name has to match exactly. A Keycloak group mapper with
   the full path gives `/kb-readers`, not `kb-readers`.
@@ -307,9 +308,7 @@ The search line in the header lists results while you type, from the second
 character on. Choose the area below it: **Operational**, **Research**,
 **Archive** or **All**, and with several repositories one of them or all.
 Enter opens the results on a page of their own, at `/ui/search`, which also
-works without JavaScript. On phones the line stays in the header. It has
-precedence there: the name of the reader is cut with an ellipsis, shown whole on
-hover, and hidden in windows narrower than 1000 pixels.
+works without JavaScript. On phones the line stays in the header.
 
 The search is that of the [MCP tools](search.md) `search_documents`,
 `search_research`, `search_archive` and `search_all` in their accurate mode: the
