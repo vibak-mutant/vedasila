@@ -90,7 +90,11 @@ nav.tree li:has(>.source)+li{margin-top:6px;padding-top:6px;border-top:1px solid
 nav.tree .source>summary{color:var(--fg);font-weight:700}
 nav.tree .source>div>ul{padding-left:0}
 .tree-note{margin:4px 0 8px 26px;color:var(--muted)}
-.catalogue .finder{display:block;width:100%;max-width:420px;margin:0 0 18px;padding:10px 14px;background:var(--side)}
+.catalogue-controls{display:flex;align-items:center;gap:10px;justify-content:space-between;margin-bottom:18px}
+.catalogue-controls .finder{width:100%;min-width:0;max-width:420px;margin:0;padding:10px 14px;background:var(--side)}
+.catalogue-controls:has(.catalogue-add) .finder{max-width:none}
+.catalogue-add{display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;margin-inline-start:auto;border:1px solid var(--line);border-radius:9px}
+.catalogue-add:hover{border-color:var(--accent);background:var(--wash)}
 .prose .clients{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:12px;margin:0;padding:0;list-style:none}
 .prose .clients>li{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:14px;min-width:0;min-height:104px;margin:0;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--bg);transition:background .16s,border-color .16s}
 .prose .clients>li:hover{border-color:var(--accent);background:var(--wash)}

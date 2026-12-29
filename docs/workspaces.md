@@ -26,7 +26,8 @@ configuration, a restart or new keys:
 | Branch | `main` unless changed. A tag of that name does not count. |
 | Documents folder | From the root of the repository. Empty is the whole repository. |
 
-The command **Add workspace** shows when all of this is in place:
+On the Workspaces page, select the **+** button next to **Find a workspace**.
+The button is labelled **Add workspace** and shows when all of this is in place:
 
 - the [web interface](web.md) with [single sign-on](web.md#single-sign-on);
 - PostgreSQL;

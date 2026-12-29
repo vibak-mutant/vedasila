@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 - 2026-12-29
+
+- The Workspaces page puts the add button beside the workspace search.
+
 ## 1.2.0 - 2026-12-28
 
 - Personal access keys can be issued without an expiration date. Existing keys retain their expiration dates.

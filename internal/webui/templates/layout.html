@@ -312,16 +312,20 @@
 
 {{define "catalogue" -}}
 <section class="findable">
+<div class="catalogue-controls">
 {{template "finder" .}}
+{{- if .AddWorkspace}}
+<a class="catalogue-add" href="{{.AddWorkspace}}" title="{{.T.ws_add}}" aria-label="{{.T.ws_add}}">
+<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+</a>
+{{- end}}
+</div>
 <ul class="clients" role="list">
 {{- range .Workspaces}}
 <li data-find="{{.Find}}"><a class="client-name" href="{{.URL}}">{{.Name}}</a><span class="client-sources"><span class="sr">{{$.T.sources}}: </span>{{range $i, $s := .Sources}}{{if $i}}<span aria-hidden="true"> · </span>{{end}}<a href="{{$s.URL}}">{{$s.Title}}</a>{{end}}</span></li>
 {{- end}}
 </ul>
 <p class="find-none" role="status" hidden>{{.T.workspace_none}}</p>
-{{- if .AddWorkspace}}
-<p><a class="button" href="{{.AddWorkspace}}">{{.T.ws_add}}</a></p>
-{{- end}}
 </section>
 {{- end}}
 
