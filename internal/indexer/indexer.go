@@ -1546,9 +1546,14 @@ func describeWorkload(kind, name, namespace string, m map[string]interface{}) st
 	var b strings.Builder
 
 	spec, _ := m["spec"].(map[string]interface{})
-	replicas := 0
+	// Kubernetes runs one replica when the field is absent or null.
+	replicas := 1
 	if r, ok := spec["replicas"]; ok {
-		replicas = intVal(r)
+		switch r {
+		case nil, "", "~", "null", "Null", "NULL":
+		default:
+			replicas = intVal(r)
+		}
 	}
 
 	if kind == "DaemonSet" {

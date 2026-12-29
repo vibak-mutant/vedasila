@@ -69,7 +69,7 @@ sign in with the API key and choose **Assembly guide** in the tree, or search
 for it in the header. The [web interface](docs/web.md) shows tables, highlighted code, admonitions, Mermaid diagrams and pictures, in
 a light or dark theme.
 
-With [single sign-on](docs/web.md#single-sign-on), hover over **Profile** to see the name supplied by your identity provider.
+With [single sign-on](docs/web.md#single-sign-on), hover over **Profile**, or over **Sign out** where personal keys are not configured, to see the name supplied by your identity provider.
 
 ![VedaSila showing the assembly guide of the sample handbook](docs/images/web.png)
 
