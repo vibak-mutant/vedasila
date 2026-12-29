@@ -1,7 +1,7 @@
 image:
   repository: ghcr.io/vibak-mutant/vedasila
   # Clear digest to use tag (defaults to appVersion).
-  digest: sha256:fefeaf83acb396bc379d1c9496cd828994db41a8cceb22f444b9f5a61350589f
+  digest: sha256:0173c26f02370bcfad15e31933264ab32e0f8b6669e033967064d9033eeb16f9
   tag: ""
   pullPolicy: IfNotPresent
 
