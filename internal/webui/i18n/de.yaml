@@ -111,6 +111,7 @@ key_scope_workspace_delete: Arbeitsbereiche löschen
 key_scopes_note: Suchergebnisse enthalten auch Auszüge aus Dokumenten.
 key_edit_warning: "Achtung: Ein Client mit diesem Schlüssel kann Dokumente in Git erstellen, ändern und löschen. Wählen Sie Suchen und Lesen separat aus, wenn der Schlüssel auch diese Rechte haben soll."
 key_edit_workspaces: Das Bearbeitungsrecht gilt für Dokumente aller vorhandenen und künftigen Arbeitsbereiche.
+key_edit_workspace_management: Mit dem Bearbeitungsrecht lassen sich auch Arbeitsbereiche hinzufügen und entfernen.
 key_edit_unavailable: "Nicht verfügbar: Ihr Konto darf mit einem persönlichen Schlüssel keine Dokumente bearbeiten."
 key_edit_denied: Es wurde kein Schlüssel erstellt. Ihr Konto darf mit einem persönlichen Schlüssel keine Dokumente bearbeiten.
 key_edit_blocked: "ungültig: Bearbeiten ist nicht mehr erlaubt"

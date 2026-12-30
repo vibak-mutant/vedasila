@@ -25,7 +25,7 @@ func addWorkspaceTools(mcpServer *server.MCPServer, workspaces *catalog.Service,
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		principal, ok := personalkey.FromContext(ctx)
 		if !ok || !principal.Allows("create_workspace") {
-			return mcp.NewToolResultError("a personal key with workspace_create is required"), nil
+			return mcp.NewToolResultError("this personal key does not allow creating workspaces"), nil
 		}
 		data := catalog.Request{Branch: "main"}
 		for _, field := range []struct {
@@ -78,7 +78,7 @@ func addWorkspaceTools(mcpServer *server.MCPServer, workspaces *catalog.Service,
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		principal, ok := personalkey.FromContext(ctx)
 		if !ok || !principal.Allows("delete_workspace") {
-			return mcp.NewToolResultError("a personal key with workspace_delete is required"), nil
+			return mcp.NewToolResultError("this personal key does not allow deleting workspaces"), nil
 		}
 		id, err := request.RequireString("workspace_id")
 		if err != nil {

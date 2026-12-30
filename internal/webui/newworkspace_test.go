@@ -114,16 +114,17 @@ func (b *reader) sendWorkspace(form url.Values, headers ...string) (*http.Respon
 	return b.open(b.redirect(html.UnescapeString(link[1])), headers...)
 }
 
-func TestProfileOffersWorkspaceAccessSeparately(t *testing.T) {
+func TestProfileIncludesWorkspaceManagementInEditing(t *testing.T) {
 	for _, editor := range []bool{false, true} {
 		s := newWorkspaceSite(t, editor)
 		reader := s.reader().signIn()
 		_, body := reader.get(profilePath)
 		reader.offers(body, editor, personalkey.DefaultScopes()...)
 		if editor {
-			token, _, _ := reader.issue(personalkey.ScopeCreateWorkspace)
+			shows(t, body, "Editing also lets the client add and remove workspaces.")
+			token, _, _ := reader.issue(personalkey.ScopeEdit)
 			if token == "" {
-				t.Fatal("workspace-only key was not issued")
+				t.Fatal("editing key was not issued")
 			}
 		}
 	}

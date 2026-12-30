@@ -111,6 +111,7 @@ key_scope_workspace_delete: Supprimer des espaces de travail
 key_scopes_note: Les résultats de recherche contiennent aussi des extraits des documents.
 key_edit_warning: "Attention : un client muni de cette clé peut créer, modifier et supprimer des documents dans Git. Pour autoriser la recherche ou la lecture, sélectionnez ces droits séparément."
 key_edit_workspaces: Le droit de modification s’applique aux documents de tous les espaces de travail actuels et futurs.
+key_edit_workspace_management: Le droit de modification permet aussi d’ajouter et de supprimer des espaces de travail.
 key_edit_unavailable: "Droit indisponible : votre compte ne peut pas modifier de documents avec une clé personnelle."
 key_edit_denied: Aucune clé n’a été créée. Votre compte ne peut pas modifier de documents avec une clé personnelle.
 key_edit_blocked: "Inutilisable : la modification n’est plus autorisée"

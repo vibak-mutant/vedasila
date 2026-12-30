@@ -39,17 +39,16 @@ type Scope string
 const (
 	ScopeSearch Scope = "search"
 	ScopeRead   Scope = "read"
-	// ScopeEdit changes documents. It is for editors only, see Service.CanEdit,
-	// and includes neither of the other scopes.
+	// ScopeEdit changes documents and manages workspaces. It is for editors only.
 	ScopeEdit Scope = "edit"
-	// ScopeCreateWorkspace registers Git sources in the workspace catalog.
+	// These grants are retained for keys issued by 1.3.0.
 	ScopeCreateWorkspace Scope = "workspace_create"
 	ScopeDeleteWorkspace Scope = "workspace_delete"
 )
 
-// Scopes lists every scope in the order in which they are shown.
+// Scopes lists the grants available when issuing a key.
 func Scopes() []Scope {
-	return []Scope{ScopeSearch, ScopeRead, ScopeEdit, ScopeCreateWorkspace, ScopeDeleteWorkspace}
+	return []Scope{ScopeSearch, ScopeRead, ScopeEdit}
 }
 
 // RequiresEditor reports whether a key with these scopes is limited to editors.
@@ -196,7 +195,12 @@ type Principal struct {
 // Allows reports whether the key opens a tool.
 func (p *Principal) Allows(tool string) bool {
 	scope, known := tools[tool]
-	return known && slices.Contains(p.Scopes, scope)
+	return known && grantsScope(p.Scopes, scope)
+}
+
+func grantsScope(scopes []Scope, scope Scope) bool {
+	return slices.Contains(scopes, scope) ||
+		((scope == ScopeCreateWorkspace || scope == ScopeDeleteWorkspace) && slices.Contains(scopes, ScopeEdit))
 }
 
 type contextKey struct{}

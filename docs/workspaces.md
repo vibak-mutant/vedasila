@@ -16,10 +16,10 @@ or [MCP](#manage-workspaces-through-mcp).
 
 ## Manage workspaces through MCP
 
-In **Profile**, an authorized editor can issue a personal key with **Create
-workspaces** (`workspace_create`), **Delete workspaces** (`workspace_delete`),
-or both. Select Reading and Search separately if the client also needs to use
-the documents. Existing keys and the Editing scope keep their original access.
+Use a personal key with **Editing** to register and remove workspaces.
+Authorized editors can use an existing Editing key or issue one in **Profile**.
+Select Reading and Search separately if the client also needs to use the documents.
+Keys issued in 1.3.0 with a dedicated workspace grant retain that grant.
 
 Call `create_workspace` with `name` and `url`. Optional `branch` defaults to
 `main`, and an empty or omitted `folder` selects the Git root. For example:

@@ -1,7 +1,7 @@
 # Personal access keys
 
-Workspace registration and deletion use the separate `workspace_create` and
-`workspace_delete` scopes. See [Manage workspaces through MCP](workspaces.md#manage-workspaces-through-mcp).
+The **Editing** grant also lets authorized editors register and remove
+[workspaces through MCP](workspaces.md#manage-workspaces-through-mcp).
 
 Readers who sign in to the [web interface](web.md) through
 [single sign-on](web.md#single-sign-on) can make named keys for their own MCP
@@ -114,6 +114,7 @@ The two switches do not affect each other:
 
 Existing keys never gain editing. A listed reader makes a new key and chooses
 editing for it.
+An existing key with Editing can also manage catalog workspaces.
 
 The list is read at startup, so a change applies after a restart of every
 replica. During a rolling update the old replicas still use the old list. Once

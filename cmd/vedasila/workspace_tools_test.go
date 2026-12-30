@@ -49,10 +49,8 @@ func verifyMCPWorkspaceLifecycle(t *testing.T, rows store.CatalogStore, indexed 
 	}
 	keys := f.service(f.owner.Subject)
 	reader, _ := f.issue(keys, personalkey.ScopeRead, personalkey.ScopeSearch)
-	creator, _ := f.issue(keys, personalkey.ScopeCreateWorkspace)
-	deleter, _ := f.issue(keys, personalkey.ScopeDeleteWorkspace)
 	editor, _ := f.issue(keys, personalkey.ScopeEdit)
-	revoked, revokedID := f.issue(keys, personalkey.ScopeCreateWorkspace)
+	revoked, revokedID := f.issue(keys, personalkey.ScopeEdit)
 	var probes atomic.Int32
 	static := []indexer.RepoConfig{implicitRepo("existing", "docs/research", 0)}
 	embed := f.useSources(nil)
@@ -97,20 +95,25 @@ func verifyMCPWorkspaceLifecycle(t *testing.T, rows store.CatalogStore, indexed 
 		return answer.text()
 	}
 	create := map[string]any{"name": "Archive copy", "url": fixtureURL, "folder": "docs/archive"}
-	if slices.Contains(f.list(endpoint, editor), "create_workspace") ||
-		slices.Contains(f.list(endpoint, creator), "delete_workspace") ||
-		slices.Contains(f.list(endpoint, f.connect(endpoint, "X-Api-Key", editSharedKey)), "create_workspace") ||
-		!f.call(endpoint, editor, "create_workspace", create).refused() || probes.Load() != 0 {
+	editorTools := f.list(endpoint, editor)
+	readerTools := f.list(endpoint, reader)
+	for _, name := range []string{"create_workspace", "delete_workspace"} {
+		if !slices.Contains(editorTools, name) || slices.Contains(readerTools, name) {
+			t.Fatalf("incorrect workspace authorization for %s", name)
+		}
+	}
+	if slices.Contains(f.list(endpoint, f.connect(endpoint, "X-Api-Key", editSharedKey)), "create_workspace") ||
+		!f.call(endpoint, reader, "create_workspace", create).refused() || probes.Load() != 0 {
 		t.Fatal("incorrect workspace authorization before Git")
 	}
 	for _, tc := range []struct {
 		caller editCaller
 		args   map[string]any
 	}{
-		{creator, map[string]any{"name": "Overlap", "url": fixtureURL, "folder": "docs/research"}},
-		{creator, map[string]any{"name": "Bad URL", "url": "https://fixture.example/missing"}},
-		{creator, map[string]any{"name": "Bad branch", "url": fixtureURL, "branch": "missing", "folder": "docs/archive"}},
-		{creator, map[string]any{"name": "Bad folder", "url": fixtureURL, "folder": "missing"}},
+		{editor, map[string]any{"name": "Overlap", "url": fixtureURL, "folder": "docs/research"}},
+		{editor, map[string]any{"name": "Bad URL", "url": "https://fixture.example/missing"}},
+		{editor, map[string]any{"name": "Bad branch", "url": fixtureURL, "branch": "missing", "folder": "docs/archive"}},
+		{editor, map[string]any{"name": "Bad folder", "url": fixtureURL, "folder": "missing"}},
 		{revoked, map[string]any{"name": "Revoked", "url": fixtureURL, "folder": "docs/archive/revoked"}},
 	} {
 		if !f.call(endpoint, tc.caller, "create_workspace", tc.args).refused() {
@@ -124,7 +127,7 @@ func verifyMCPWorkspaceLifecycle(t *testing.T, rows store.CatalogStore, indexed 
 	var parallel sync.WaitGroup
 	replies := make([]editAnswer, 2)
 	for i, target := range []string{endpoint, other} {
-		parallel.Go(func() { replies[i] = f.call(target, creator, "create_workspace", create) })
+		parallel.Go(func() { replies[i] = f.call(target, editor, "create_workspace", create) })
 	}
 	parallel.Wait()
 	for _, reply := range replies {
@@ -144,7 +147,7 @@ func verifyMCPWorkspaceLifecycle(t *testing.T, rows store.CatalogStore, indexed 
 	if result := idx.IndexRepo(t.Context(), repo, false); result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	if got := answers(endpoint, creator, "create_workspace", create); !strings.Contains(got, "Indexing: ready") {
+	if got := answers(endpoint, editor, "create_workspace", create); !strings.Contains(got, "Indexing: ready") {
 		t.Fatalf("ready registration: %s", got)
 	}
 	_, restarted, afterRestart := start()
@@ -165,12 +168,12 @@ func verifyMCPWorkspaceLifecycle(t *testing.T, rows store.CatalogStore, indexed 
 	if !strings.Contains(w.Body.String(), "Archive copy") {
 		t.Fatal("web catalog does not display the added workspace")
 	}
-	if f.call(endpoint, creator, "delete_workspace", map[string]any{"workspace_id": added.Workspace}).served() ||
-		f.call(endpoint, deleter, "delete_workspace", map[string]any{"workspace_id": "default"}).served() {
+	if f.call(endpoint, reader, "delete_workspace", map[string]any{"workspace_id": added.Workspace}).served() ||
+		f.call(endpoint, editor, "delete_workspace", map[string]any{"workspace_id": "default"}).served() {
 		t.Fatal("deleted a workspace without authorization")
 	}
 	for range 2 {
-		answers(endpoint, deleter, "delete_workspace", map[string]any{"workspace_id": added.Workspace})
+		answers(endpoint, editor, "delete_workspace", map[string]any{"workspace_id": added.Workspace})
 	}
 	if err := second.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
@@ -189,7 +192,7 @@ func verifyMCPWorkspaceLifecycle(t *testing.T, rows store.CatalogStore, indexed 
 			t.Fatalf("workspace remains after deletion: %v, %v", listing, err)
 		}
 	}
-	if !f.call(endpoint, creator, "create_workspace", create).refused() ||
+	if !f.call(endpoint, editor, "create_workspace", create).refused() ||
 		!strings.Contains(f.run(f.remote, "show", "main:docs/archive/relic.md"), keyArchive) {
 		t.Fatal("a deleted workspace was restored or the repository was modified")
 	}

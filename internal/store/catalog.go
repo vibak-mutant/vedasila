@@ -209,9 +209,9 @@ func (s *PgCatalog) UpdateCatalogForKey(ctx context.Context, principal *personal
 		}
 		var live string
 		err := tx.QueryRow(ctx, `SELECT id FROM personal_access_keys
-			WHERE id = $1 AND issuer = $2 AND subject = $3 AND $4 = ANY(scopes)
+			WHERE id = $1 AND issuer = $2 AND subject = $3 AND ($4 = ANY(scopes) OR $5 = ANY(scopes))
 			AND `+personalKeyActive+` FOR SHARE`,
-			principal.KeyID, principal.Owner.Issuer, principal.Owner.Subject, string(scope)).Scan(&live)
+			principal.KeyID, principal.Owner.Issuer, principal.Owner.Subject, string(scope), string(personalkey.ScopeEdit)).Scan(&live)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return personalkey.ErrDenied
 		}

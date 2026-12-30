@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 - 2026-12-30
+
+- The Editing grant on existing and new personal keys also lets authorized editors create and delete workspaces through MCP. The key form offers a single Editing checkbox.
+
 ## 1.3.0 - 2026-12-30
 
 - Editors can register Git workspaces and remove catalog-managed workspaces through MCP. Creation and deletion each have a separate personal-key scope.

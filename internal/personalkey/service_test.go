@@ -418,7 +418,7 @@ func TestEditNeedsAnEditor(t *testing.T) {
 	}
 	tools := map[string]personalkey.Scope{
 		"search_documents": personalkey.ScopeSearch, "get_document": personalkey.ScopeRead, "update_document": personalkey.ScopeEdit,
-		"create_workspace": personalkey.ScopeCreateWorkspace, "delete_workspace": personalkey.ScopeDeleteWorkspace,
+		"create_workspace": personalkey.ScopeEdit, "delete_workspace": personalkey.ScopeEdit,
 		"index_documents": "", "clear_index": "", "a_new_tool": "",
 	}
 	all := personalkey.Scopes()

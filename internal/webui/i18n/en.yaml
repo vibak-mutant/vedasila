@@ -111,6 +111,7 @@ key_scope_workspace_delete: Delete workspaces
 key_scopes_note: Search results also contain fragments of documents.
 key_edit_warning: "Warning: a client with this key can create, change and delete documents in Git. Search and reading are not included, select them separately."
 key_edit_workspaces: Editing covers the documents of all current and future workspaces.
+key_edit_workspace_management: Editing also lets the client add and remove workspaces.
 key_edit_unavailable: "Not available: your account is not allowed to edit documents with a personal key."
 key_edit_denied: No key was created. Your account is not allowed to edit documents with a personal key.
 key_edit_blocked: "does not work: editing is no longer allowed"

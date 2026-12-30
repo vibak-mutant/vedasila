@@ -111,6 +111,7 @@ key_scope_workspace_delete: Eliminar espacios de trabajo
 key_scopes_note: Los resultados de búsqueda también incluyen fragmentos de documentos.
 key_edit_warning: "Advertencia: un cliente con esta clave puede crear, modificar y eliminar documentos en Git. Selecciona por separado los permisos de búsqueda y lectura."
 key_edit_workspaces: El permiso de edición abarca los documentos de todos los espacios de trabajo actuales y futuros.
+key_edit_workspace_management: El permiso de edición también permite añadir y eliminar espacios de trabajo.
 key_edit_unavailable: "No disponible: tu cuenta no puede editar documentos con una clave personal."
 key_edit_denied: No se creó ninguna clave. Tu cuenta no puede editar documentos con una clave personal.
 key_edit_blocked: "No funciona: ya no se permite la edición"

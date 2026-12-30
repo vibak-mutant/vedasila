@@ -58,13 +58,13 @@ type profile struct {
 }
 
 type keyForm struct {
-	Name             string
-	Days             string
-	Scopes           []choice // chosen beforehand
-	Edit             editChoice
-	WorkspaceActions []editChoice
-	MaxDays          int
-	MaxNameRunes     int
+	Name              string
+	Days              string
+	Scopes            []choice // chosen beforehand
+	Edit              editChoice
+	ManagesWorkspaces bool
+	MaxDays           int
+	MaxNameRunes      int
 }
 
 // editChoice is the access which changes documents. It is never chosen
@@ -157,12 +157,7 @@ func (h *Handler) renderProfile(w http.ResponseWriter, r *http.Request, status i
 	page.Form.Edit = editChoice{Allowed: canEdit, choice: choice{
 		Value: string(personalkey.ScopeEdit), Title: t[scopeTitles[personalkey.ScopeEdit]],
 	}}
-	if h.manager != nil {
-		for _, scope := range []personalkey.Scope{personalkey.ScopeCreateWorkspace, personalkey.ScopeDeleteWorkspace} {
-			page.Form.WorkspaceActions = append(page.Form.WorkspaceActions, editChoice{Allowed: canEdit,
-				choice: choice{Value: string(scope), Title: t[scopeTitles[scope]]}})
-		}
-	}
+	page.Form.ManagesWorkspaces = h.manager != nil
 	keys, err := h.keys.List(r.Context(), h.owner(current))
 	if err != nil {
 		page.Unlisted = true
@@ -250,10 +245,6 @@ func (h *Handler) refuseKey(w http.ResponseWriter, r *http.Request, status int, 
 			page.Form.Scopes[i].Selected = slices.Contains(scopes, personalkey.Scope(scope.Value))
 		}
 		page.Form.Edit.Selected = page.Form.Edit.Allowed && slices.Contains(scopes, personalkey.ScopeEdit)
-		for i := range page.Form.WorkspaceActions {
-			action := &page.Form.WorkspaceActions[i]
-			action.Selected = action.Allowed && slices.Contains(scopes, personalkey.Scope(action.Value))
-		}
 	})
 }
 

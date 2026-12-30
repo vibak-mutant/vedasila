@@ -92,7 +92,9 @@ development. A standalone checkout has no dependency on that service.
   Check the key and its owner in the directory on every request, refuse when
   either cannot be checked and never cache an acceptance. A new tool stays closed
   to these keys unless its map names it. Only the scope `edit` opens tools which
-  write documents, and only for owners in `VEDASILA_PERSONAL_KEYS_EDIT_SUBJECTS`:
+  write documents. This grant also opens workspace management, which honors
+  the dedicated grants of previously issued keys. Both require owners in
+  `VEDASILA_PERSONAL_KEYS_EDIT_SUBJECTS`:
   exact subjects of the current issuer, empty by default. Check that list, the
   group and the account on every request, and refuse the whole key with `edit`
   when its owner is not listed. Never add `edit` to existing keys or to the

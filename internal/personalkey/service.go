@@ -141,7 +141,7 @@ func (s *Service) authenticate(parent context.Context, token string) (*Principal
 
 // CheckWorkspaceAccess checks the key and its owner before a catalog change.
 func (s *Service) CheckWorkspaceAccess(ctx context.Context, principal *Principal, scope Scope) error {
-	if principal == nil || !slices.Contains(principal.Scopes, scope) {
+	if principal == nil || !grantsScope(principal.Scopes, scope) {
 		return ErrDenied
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
@@ -152,7 +152,7 @@ func (s *Service) CheckWorkspaceAccess(ctx context.Context, principal *Principal
 		return ErrDenied
 	case err != nil:
 		return ErrUnavailable
-	case !active || record.Owner != principal.Owner || !slices.Contains(record.Scopes, scope):
+	case !active || record.Owner != principal.Owner || !grantsScope(record.Scopes, scope):
 		return ErrDenied
 	}
 	if err := s.CheckEditor(ctx, record.Owner); err != nil {

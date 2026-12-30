@@ -50,8 +50,9 @@ func TestClaimed(t *testing.T) {
 func TestScopesOpenNamedToolsOnly(t *testing.T) {
 	search := []string{"search_documents", "search_all", "search_archive", "search_research", "search_headings"}
 	read := []string{"get_document", "get_toc", "read_section", "browse_documents", "list_documents", "list_workspaces", "regex_scan"}
-	edit := []string{"create_document", "update_document", "delete_document", "patch_section", "insert_section"}
+	documents := []string{"create_document", "update_document", "delete_document", "patch_section", "insert_section"}
 	catalog := []string{"create_workspace", "delete_workspace"}
+	edit := slices.Concat(documents, catalog)
 	never := []string{"index_documents", "clear_index", "a_new_tool", "Create_document", "create_document ", ""}
 	for name, tc := range map[string]struct {
 		scopes []Scope
@@ -62,25 +63,25 @@ func TestScopesOpenNamedToolsOnly(t *testing.T) {
 		"search and edit":  {[]Scope{ScopeSearch, ScopeEdit}, slices.Concat(search, edit)},
 		"read and edit":    {[]Scope{ScopeRead, ScopeEdit}, slices.Concat(read, edit)},
 		"default":          {DefaultScopes(), slices.Concat(search, read)},
-		"all":              {Scopes(), slices.Concat(search, read, edit, catalog)},
+		"all":              {Scopes(), slices.Concat(search, read, edit)},
 		"workspace create": {[]Scope{ScopeCreateWorkspace}, catalog[:1]},
 		"workspace delete": {[]Scope{ScopeDeleteWorkspace}, catalog[1:]},
 		"unknown":          {[]Scope{"write", "Edit", "maintenance", ""}, nil},
 	} {
 		p := &Principal{Scopes: tc.scopes}
-		for _, tool := range slices.Concat(search, read, edit, catalog, never) {
+		for _, tool := range slices.Concat(search, read, edit, never) {
 			if got, want := p.Allows(tool), slices.Contains(tc.want, tool); got != want {
 				t.Errorf("%s: %q allowed %v", name, tool, got)
 			}
 		}
 	}
-	if len(tools) != len(search)+len(read)+len(edit)+len(catalog) {
+	if len(tools) != len(search)+len(read)+len(edit) {
 		t.Errorf("%d tools", len(tools))
 	}
 }
 
 func TestScopeLists(t *testing.T) {
-	if got := Scopes(); !slices.Equal(got, []Scope{"search", "read", "edit", "workspace_create", "workspace_delete"}) {
+	if got := Scopes(); !slices.Equal(got, []Scope{"search", "read", "edit"}) {
 		t.Errorf("all: %v", got)
 	}
 	if got := DefaultScopes(); !slices.Equal(got, []Scope{"search", "read"}) {
@@ -104,7 +105,8 @@ func TestRequestBounds(t *testing.T) {
 		"long name": func(r *Request) { r.Name = strings.Repeat("я", MaxNameRunes+1) }, "not UTF-8": func(r *Request) { r.Name = "\xff" },
 		"past": func(r *Request) { r.Days = -1 }, "too long": func(r *Request) { r.Days = MaxDays + 1 },
 		"no scope": func(r *Request) { r.Scopes = nil }, "unknown scope": func(r *Request) { r.Scopes = []Scope{"write"} },
-		"twice": func(r *Request) { r.Scopes = []Scope{ScopeRead, ScopeRead} }, "no form": func(r *Request) { r.RequestID = "" },
+		"retired scope": func(r *Request) { r.Scopes = []Scope{ScopeCreateWorkspace} },
+		"twice":         func(r *Request) { r.Scopes = []Scope{ScopeRead, ScopeRead} }, "no form": func(r *Request) { r.RequestID = "" },
 	} {
 		r := good
 		change(&r)
