@@ -596,6 +596,8 @@ func testScopeConstraint(t *testing.T, pool *pgxpool.Pool) {
 		{[]personalkey.Scope{"search"}, true},
 		{[]personalkey.Scope{"read"}, true},
 		{[]personalkey.Scope{"edit"}, true},
+		{[]personalkey.Scope{"workspace_create"}, true},
+		{[]personalkey.Scope{"workspace_delete"}, true},
 		{[]personalkey.Scope{"search", "read"}, true},
 		{[]personalkey.Scope{"search", "edit"}, true},
 		{[]personalkey.Scope{"read", "edit"}, true},

@@ -99,7 +99,7 @@ func (f *personalEditFixture) serve(cfg config.Config) string {
 		f.t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	if _, err := mountMCP(f.t.Context(), f.t.Context(), mux, cfg, keys, newSearcher(f.t, f.st, ""), f.idx, f.rx); err != nil {
+	if _, err := mountMCP(f.t.Context(), f.t.Context(), mux, cfg, keys, newSearcher(f.t, f.st, ""), f.idx, f.rx, nil); err != nil {
 		f.t.Fatal(err)
 	}
 	httpServer := httptest.NewServer(mux)

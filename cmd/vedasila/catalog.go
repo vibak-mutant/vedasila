@@ -35,5 +35,5 @@ func connectCatalog(service *catalog.Service, idx *indexer.Indexer) {
 			slog.Warn("catalog not read, the known workspaces stay")
 		}
 	}
-	service.Bind(idx.AddSources)
+	service.Bind(idx.SyncCatalogSources)
 }

@@ -7,9 +7,11 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/vibak-mutant/vedasila/internal/personalkey"
 	"github.com/vibak-mutant/vedasila/internal/testdb"
 	"github.com/vibak-mutant/vedasila/migrations"
 )
@@ -34,6 +36,64 @@ func newPgCatalog(t *testing.T) (*PgCatalog, *pgxpool.Pool) {
 }
 
 func TestMemoryCatalog(t *testing.T) { testCatalog(t, NewMemoryCatalog()) }
+
+func TestPgCatalogRejectsKeyRevokedWhileWaiting(t *testing.T) {
+	catalog, pool := newPgCatalog(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := MigratePersonalKeys(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	keys := NewPersonalKeys(pool)
+	record := keyRecord(1, keyOwner)
+	if _, err := keys.Create(ctx, record, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('vedasila:catalog', 0))"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		principal := &personalkey.Principal{KeyID: record.ID, Owner: record.Owner}
+		done <- catalog.UpdateCatalogForKey(ctx, principal, personalkey.ScopeCreateWorkspace, func(context.Context, personalkey.Owner) error {
+			return nil
+		}, func(Catalog, NameUsed) (Catalog, error) {
+			return Catalog{Workspaces: []CatalogWorkspace{{ID: "denied", Name: "Denied", Origin: CatalogUI}}}, nil
+		})
+	}()
+	for {
+		var waiting bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks
+			WHERE locktype = 'advisory' AND NOT granted
+			AND classid = ((hashtextextended('vedasila:catalog', 0) >> 32) & 4294967295)::oid
+			AND objid = (hashtextextended('vedasila:catalog', 0) & 4294967295)::oid)`).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := keys.Revoke(ctx, record.Owner, record.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, personalkey.ErrDenied) {
+		t.Fatalf("the revoked key changed the catalog: %v", err)
+	}
+	content, err := catalog.LoadCatalog(ctx)
+	if err != nil || len(content.Workspaces) != 0 {
+		t.Fatalf("catalog changed: %v, %v", content.Workspaces, err)
+	}
+}
 
 func TestMemoryCatalogConfirmsRebuild(t *testing.T) {
 	catalog, index := NewMemoryCatalog(), NewMemoryStore()

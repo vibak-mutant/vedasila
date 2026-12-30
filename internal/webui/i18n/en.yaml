@@ -106,6 +106,8 @@ key_scopes: Access
 key_scope_search: Search
 key_scope_read: Reading
 key_scope_edit: Editing
+key_scope_workspace_create: Create workspaces
+key_scope_workspace_delete: Delete workspaces
 key_scopes_note: Search results also contain fragments of documents.
 key_edit_warning: "Warning: a client with this key can create, change and delete documents in Git. Search and reading are not included, select them separately."
 key_edit_workspaces: Editing covers the documents of all current and future workspaces.

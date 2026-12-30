@@ -42,10 +42,20 @@ const (
 	// ScopeEdit changes documents. It is for editors only, see Service.CanEdit,
 	// and includes neither of the other scopes.
 	ScopeEdit Scope = "edit"
+	// ScopeCreateWorkspace registers Git sources in the workspace catalog.
+	ScopeCreateWorkspace Scope = "workspace_create"
+	ScopeDeleteWorkspace Scope = "workspace_delete"
 )
 
 // Scopes lists every scope in the order in which they are shown.
-func Scopes() []Scope { return []Scope{ScopeSearch, ScopeRead, ScopeEdit} }
+func Scopes() []Scope {
+	return []Scope{ScopeSearch, ScopeRead, ScopeEdit, ScopeCreateWorkspace, ScopeDeleteWorkspace}
+}
+
+// RequiresEditor reports whether a key with these scopes is limited to editors.
+func RequiresEditor(scopes []Scope) bool {
+	return slices.Contains(scopes, ScopeEdit) || slices.Contains(scopes, ScopeCreateWorkspace) || slices.Contains(scopes, ScopeDeleteWorkspace)
+}
 
 // DefaultScopes lists the scopes of a key for which nobody chose others. They
 // change nothing.
@@ -71,6 +81,8 @@ var tools = map[string]Scope{
 	"delete_document":  ScopeEdit,
 	"patch_section":    ScopeEdit,
 	"insert_section":   ScopeEdit,
+	"create_workspace": ScopeCreateWorkspace,
+	"delete_workspace": ScopeDeleteWorkspace,
 }
 
 var (
@@ -177,6 +189,7 @@ func validName(name string) bool {
 // Principal is the bearer of an accepted key during one request.
 type Principal struct {
 	KeyID  string
+	Owner  Owner
 	Scopes []Scope
 }
 

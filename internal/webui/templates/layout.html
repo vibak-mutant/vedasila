@@ -262,6 +262,9 @@
 <p id="key-edit-note">{{$.T.key_edit_unavailable}}</p>
 {{- end}}
 {{- end}}
+{{- range .WorkspaceActions}}
+<label><input type="checkbox" name="scope" value="{{.Value}}"{{if .Selected}} checked{{end}}{{if not .Allowed}} disabled{{end}}> {{.Title}}</label>
+{{- end}}
 </fieldset>
 <button type="submit">{{$.T.key_create}}</button>
 </form>

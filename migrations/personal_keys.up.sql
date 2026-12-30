@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS personal_access_keys (
     name         TEXT NOT NULL CHECK (name <> ''),
     -- SHA-256 of the whole key. The key itself is never stored.
     digest       BYTEA NOT NULL CHECK (octet_length(digest) = 32),
-    scopes       TEXT[] NOT NULL CHECK (cardinality(scopes) > 0 AND scopes <@ ARRAY['search', 'read', 'edit']),
+    scopes       TEXT[] NOT NULL CHECK (cardinality(scopes) > 0 AND scopes <@ ARRAY['search', 'read', 'edit', 'workspace_create', 'workspace_delete']),
     -- The form which asked for the key. It makes one at most.
     request_id   TEXT NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL,
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS personal_access_keys (
     )
 );
 
--- Tables of earlier releases refuse the edit scope. Replace their constraint
+-- Tables of earlier releases refuse the workspace scope. Replace their constraint
 -- once: a further start finds the new one and leaves the table alone. The keys
 -- in the table keep their scopes.
 DO $$
@@ -33,12 +33,12 @@ BEGIN
         SELECT FROM pg_constraint
         WHERE conrelid = 'personal_access_keys'::regclass
           AND conname = 'personal_access_keys_scopes_check'
-          AND pg_get_constraintdef(oid) LIKE '%''edit''%'
+          AND pg_get_constraintdef(oid) LIKE '%''workspace_delete''%'
     ) THEN
         ALTER TABLE personal_access_keys
             DROP CONSTRAINT IF EXISTS personal_access_keys_scopes_check,
             ADD CONSTRAINT personal_access_keys_scopes_check
-                CHECK (cardinality(scopes) > 0 AND scopes <@ ARRAY['search', 'read', 'edit']);
+                CHECK (cardinality(scopes) > 0 AND scopes <@ ARRAY['search', 'read', 'edit', 'workspace_create', 'workspace_delete']);
     END IF;
 END
 $$;

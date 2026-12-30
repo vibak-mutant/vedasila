@@ -16,7 +16,7 @@ With Helm 3 and a default Kubernetes StorageClass, install the public chart:
 
 ```sh
 helm upgrade --install vedasila oci://ghcr.io/vibak-mutant/charts/vedasila \
-  --version 0.5.4 --namespace vedasila --create-namespace \
+  --version 0.6.0 --namespace vedasila --create-namespace \
   --wait --timeout 30m
 kubectl -n vedasila port-forward svc/vs-vedasila 8000:8000
 ```
@@ -73,6 +73,9 @@ On desktop, hover over search to highlight the field. Use **Ctrl+K** or
 **⌘K** to jump to it.
 
 With [single sign-on](docs/web.md#single-sign-on), hover over **Profile**, or over **Sign out** where personal keys are not configured, to see the name supplied by your identity provider.
+
+Editors can [register or delete workspaces through MCP](docs/workspaces.md#manage-workspaces-through-mcp)
+with explicit personal-key permissions.
 
 ![VedaSila showing the assembly guide of the sample handbook](docs/images/web.png)
 

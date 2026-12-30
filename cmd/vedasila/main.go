@@ -32,6 +32,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/vibak-mutant/vedasila/internal/auth"
+	"github.com/vibak-mutant/vedasila/internal/catalog"
 	"github.com/vibak-mutant/vedasila/internal/config"
 	"github.com/vibak-mutant/vedasila/internal/embedder"
 	"github.com/vibak-mutant/vedasila/internal/indexer"
@@ -372,7 +373,7 @@ func main() {
 	// run on bgCtx and are joined on shutdown.
 	rx := &reindexer{ctx: bgCtx, idx: idx, ready: &ready, emptyIsReady: len(cfg.Repos) == 0}
 
-	authenticator, err := mountMCP(sigCtx, streamsCtx, mux, cfg, keys, searcher, idx, rx)
+	authenticator, err := mountMCP(sigCtx, streamsCtx, mux, cfg, keys, searcher, idx, rx, workspaceCatalog)
 	if err != nil {
 		slog.Error("failed to init auth", "reason", lookupFailure(err))
 		os.Exit(1)
@@ -780,7 +781,7 @@ func newMCPServerWithInstructions(cfg config.Config, instructions string, search
 // mountMCP builds the MCP servers and the authentication which cfg describes and
 // registers their routes. A nil keys leaves personal keys off. ctx bounds the
 // setup of the authentication; the end of streams closes open GET streams.
-func mountMCP(ctx, streams context.Context, mux *http.ServeMux, cfg config.Config, keys *personalkey.Service, searcher *fusionSearcher, idx *indexer.Indexer, rx *reindexer) (*auth.Authenticator, error) {
+func mountMCP(ctx, streams context.Context, mux *http.ServeMux, cfg config.Config, keys *personalkey.Service, searcher *fusionSearcher, idx *indexer.Indexer, rx *reindexer, workspaceCatalog *catalog.Service) (*auth.Authenticator, error) {
 	mcpServer := newMCPServer(cfg, searcher, idx, rx)
 
 	// Streamable HTTP transport (MCP spec 2025-03-26+). SSE is dropped as of
@@ -812,7 +813,11 @@ func mountMCP(ctx, streams context.Context, mux *http.ServeMux, cfg config.Confi
 	stream := endStreamsOnShutdown(streams, streamableServer)
 	if keys != nil {
 		authConfig.PersonalKeys = keys
-		stream = personalKeyRequests(personalKeyMCPServer(cfg, searcher, idx, rx), stream)
+		personalServer := personalKeyMCPServer(cfg, searcher, idx, rx)
+		if workspaceCatalog != nil {
+			addWorkspaceTools(personalServer, workspaceCatalog, keys, idx)
+		}
+		stream = personalKeyRequests(personalServer, stream)
 	}
 	authenticator, err := auth.New(ctx, authConfig)
 	if err != nil {

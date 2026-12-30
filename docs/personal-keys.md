@@ -1,5 +1,8 @@
 # Personal access keys
 
+Workspace registration and deletion use the separate `workspace_create` and
+`workspace_delete` scopes. See [Manage workspaces through MCP](workspaces.md#manage-workspaces-through-mcp).
+
 Readers who sign in to the [web interface](web.md) through
 [single sign-on](web.md#single-sign-on) can make named keys for their own MCP
 clients, instead of sharing `MCP_API_KEY`. A key belongs to one account, opens

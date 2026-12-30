@@ -80,7 +80,8 @@ development. A standalone checkout has no dependency on that service.
   configured sources only (`indexer.LimitCredentials`); give every new way of
   running Git the same environment. Never store a secret or show Git output. Keep the tables
   outside the schema version. The indexer publishes immutable snapshots of its
-  sources; a source is never removed or changed in a running process. Sources of
+  sources. Catalog retirement removes a source from subsequent snapshots and
+  stops its polling without changing its Git repository. Sources of
   an installation without a configured list share the index of earlier releases
   (`SharedIndex`): do not pin or rebind it.
 - `internal/personalkey` holds the personal access keys, which `internal/webui`

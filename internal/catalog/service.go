@@ -2,8 +2,10 @@ package catalog
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -201,9 +203,12 @@ func (s *Service) load(ctx context.Context) error {
 	}
 	next := merge(s.options.Static, content)
 	s.mu.Lock()
-	// A source in use stays for the life of the process, like a configured one.
+	// A source in use stays until it is explicitly retired.
 	for _, r := range s.current.repos {
-		if !slices.ContainsFunc(next.repos, func(n indexer.RepoConfig) bool { return n.Name == r.Name }) {
+		if !slices.ContainsFunc(next.repos, func(n indexer.RepoConfig) bool { return n.Name == r.Name }) &&
+			!slices.ContainsFunc(content.Sources, func(src store.CatalogSource) bool {
+				return src.Name == r.Name && src.Origin == store.CatalogUI && src.Retired
+			}) {
 			next.repos = append(next.repos, r)
 		}
 	}
@@ -478,38 +483,67 @@ func byRequest(content store.Catalog, id string) (store.CatalogSource, bool) {
 // folder can be read, and the same request ID adds one workspace only. The
 // errors are *FieldError, personalkey.ErrDenied and personalkey.ErrUnavailable.
 func (s *Service) Create(ctx context.Context, owner personalkey.Owner, request Request) (string, error) {
-	if s.options.Editors == nil || request.ID == "" {
+	if s.options.Editors == nil {
 		return "", personalkey.ErrDenied
 	}
-	if err := s.options.Editors.CheckEditor(ctx, owner); err != nil {
-		return "", err
+	entry, err := s.create(ctx, owner, request, nil, func(ctx context.Context) error {
+		return s.options.Editors.CheckEditor(ctx, owner)
+	})
+	return entry.Source, err
+}
+
+// CreateFromMCP is keyed by the normalized request and its owner. Retrying
+// with another key of the same owner does not create a second source.
+func (s *Service) CreateFromMCP(ctx context.Context, keys *personalkey.Service, principal *personalkey.Principal, request Request) (Entry, error) {
+	if principal == nil {
+		return Entry{}, personalkey.ErrDenied
+	}
+	return s.create(ctx, principal.Owner, request, principal, func(ctx context.Context) error {
+		return keys.CheckWorkspaceAccess(ctx, principal, personalkey.ScopeCreateWorkspace)
+	})
+}
+
+func (s *Service) create(ctx context.Context, owner personalkey.Owner, request Request, principal *personalkey.Principal, check func(context.Context) error) (Entry, error) {
+	separate := principal != nil
+	if !separate && request.ID == "" {
+		return Entry{}, personalkey.ErrDenied
+	}
+	if err := check(ctx); err != nil {
+		return Entry{}, err
+	}
+	r, err := s.candidate(request)
+	if err != nil {
+		return Entry{}, err
+	}
+	if separate {
+		fields, err := json.Marshal([]string{owner.Issuer, owner.Subject, request.Name, r.URL, r.Branch, r.Path})
+		if err != nil {
+			return Entry{}, personalkey.ErrUnavailable
+		}
+		request.ID = fmt.Sprintf("mcp-%x", sha256.Sum256(fields))
 	}
 	content, err := s.options.Store.LoadCatalog(ctx)
 	if err != nil {
-		return "", personalkey.ErrUnavailable
+		return Entry{}, personalkey.ErrUnavailable
 	}
 	if existing, ok := byRequest(content, request.ID); ok {
 		return s.repeated(ctx, owner, existing)
 	}
-	r, err := s.candidate(request)
-	if err != nil {
-		return "", err
-	}
 	// Refused before any use of the network.
 	if _, err := s.fits(content, request.Name, r); err != nil {
-		return "", err
+		return Entry{}, err
 	}
 	if err := s.probe(ctx, r); err != nil {
-		return "", err
+		return Entry{}, err
 	}
 	// The check of the repository can take a while.
-	if err := s.options.Editors.CheckEditor(ctx, owner); err != nil {
-		return "", err
+	if err := check(ctx); err != nil {
+		return Entry{}, err
 	}
 
-	var source string
+	var entry Entry
 	var repeated *store.CatalogSource
-	err = s.options.Store.UpdateCatalog(ctx, func(content store.Catalog, used store.NameUsed) (store.Catalog, error) {
+	err = s.update(ctx, principal, personalkey.ScopeCreateWorkspace, func(content store.Catalog, used store.NameUsed) (store.Catalog, error) {
 		if existing, ok := byRequest(content, request.ID); ok {
 			repeated = &existing
 			return store.Catalog{}, nil
@@ -519,16 +553,17 @@ func (s *Service) Create(ctx context.Context, owner personalkey.Owner, request R
 			return store.Catalog{}, err
 		}
 		id := DefaultID
-		if !first {
+		if !first || separate {
 			id = freeID(content, s.options.Static, slug(request.Name))
 		}
-		source, err = freeSourceName(ctx, content, s.options.Static, id, used)
+		source, err := freeSourceName(ctx, content, s.options.Static, id, used)
 		if err != nil {
 			return store.Catalog{}, err
 		}
-		entry := r
-		entry.Name = source
-		raw, err := definition(entry)
+		entry = Entry{Source: source, WorkspaceID: id, Name: request.Name}
+		row := r
+		row.Name = source
+		raw, err := definition(row)
 		if err != nil {
 			return store.Catalog{}, err
 		}
@@ -543,29 +578,106 @@ func (s *Service) Create(ctx context.Context, owner personalkey.Owner, request R
 	var refused *FieldError
 	switch {
 	case errors.As(err, &refused):
-		return "", refused
+		return Entry{}, refused
+	case errors.Is(err, personalkey.ErrDenied):
+		return Entry{}, err
 	case err != nil:
 		slog.ErrorContext(ctx, "workspace not added", "reason", "store")
-		return "", personalkey.ErrUnavailable
+		return Entry{}, personalkey.ErrUnavailable
 	case repeated != nil:
 		return s.repeated(ctx, owner, *repeated)
 	}
-	slog.InfoContext(ctx, "workspace added", "source", source)
+	slog.InfoContext(ctx, "workspace added", "source", entry.Source)
 	// The workspace is recorded whether or not this read succeeds.
 	if err := s.Refresh(context.WithoutCancel(ctx)); err != nil {
 		slog.WarnContext(ctx, "catalog not read after adding a workspace")
 	}
-	return source, nil
+	return entry, nil
 }
 
-func (s *Service) repeated(ctx context.Context, owner personalkey.Owner, existing store.CatalogSource) (string, error) {
+var (
+	ErrUnknownWorkspace    = errors.New("workspace not found")
+	ErrConfiguredWorkspace = errors.New("configured workspaces cannot be deleted through MCP")
+)
+
+// DeleteFromMCP retires catalog entries and keeps their IDs reserved. It does
+// not modify Git or delete physical index data.
+func (s *Service) DeleteFromMCP(ctx context.Context, keys *personalkey.Service, principal *personalkey.Principal, id string) error {
+	if err := keys.CheckWorkspaceAccess(ctx, principal, personalkey.ScopeDeleteWorkspace); err != nil {
+		return err
+	}
+	if !ValidID(id) {
+		return ErrUnknownWorkspace
+	}
+	if id == DefaultID || slices.ContainsFunc(configuredWorkspaces(s.options.Static), func(w store.CatalogWorkspace) bool {
+		return w.ID == id
+	}) {
+		return ErrConfiguredWorkspace
+	}
+	err := s.update(ctx, principal, personalkey.ScopeDeleteWorkspace, func(content store.Catalog, _ store.NameUsed) (store.Catalog, error) {
+		i := slices.IndexFunc(content.Workspaces, func(w store.CatalogWorkspace) bool { return w.ID == id })
+		if i < 0 {
+			return store.Catalog{}, ErrUnknownWorkspace
+		}
+		w := content.Workspaces[i]
+		if w.Origin != store.CatalogUI {
+			return store.Catalog{}, ErrConfiguredWorkspace
+		}
+		if w.Retired {
+			return store.Catalog{}, nil
+		}
+		w.Retired = true
+		delta := store.Catalog{Workspaces: []store.CatalogWorkspace{w}}
+		for _, src := range content.Sources {
+			if src.Workspace == id && src.Origin == store.CatalogUI && !src.Retired {
+				src.Retired = true
+				delta.Sources = append(delta.Sources, src)
+			}
+		}
+		return delta, nil
+	})
+	switch {
+	case errors.Is(err, ErrUnknownWorkspace), errors.Is(err, ErrConfiguredWorkspace), errors.Is(err, personalkey.ErrDenied):
+		return err
+	case err != nil:
+		slog.ErrorContext(ctx, "workspace not retired", "reason", "store")
+		return personalkey.ErrUnavailable
+	}
+	if err := s.Refresh(context.WithoutCancel(ctx)); err != nil {
+		slog.WarnContext(ctx, "catalog not read after retiring a workspace")
+	}
+	return nil
+}
+
+func (s *Service) update(ctx context.Context, principal *personalkey.Principal, scope personalkey.Scope, change func(store.Catalog, store.NameUsed) (store.Catalog, error)) error {
+	if guarded, ok := s.options.Store.(interface {
+		UpdateCatalogForKey(context.Context, *personalkey.Principal, personalkey.Scope, func(context.Context, personalkey.Owner) error, func(store.Catalog, store.NameUsed) (store.Catalog, error)) error
+	}); ok && principal != nil {
+		if s.options.Editors == nil {
+			return personalkey.ErrDenied
+		}
+		return guarded.UpdateCatalogForKey(ctx, principal, scope, s.options.Editors.CheckEditor, change)
+	}
+	return s.options.Store.UpdateCatalog(ctx, change)
+}
+
+func (s *Service) repeated(ctx context.Context, owner personalkey.Owner, existing store.CatalogSource) (Entry, error) {
 	if existing.AuthorIssuer != owner.Issuer || existing.AuthorSubject != owner.Subject {
-		return "", personalkey.ErrDenied
+		return Entry{}, personalkey.ErrDenied
+	}
+	if existing.Retired {
+		return Entry{}, errors.New("workspace for this request was deleted")
 	}
 	if err := s.Refresh(ctx); err != nil {
 		slog.WarnContext(ctx, "catalog not read")
 	}
-	return existing.Name, nil
+	entry := Entry{Source: existing.Name, WorkspaceID: existing.Workspace, Polled: !existing.PolledAt.IsZero(), PollCode: existing.PollCode}
+	for _, suspended := range s.Suspended() {
+		if suspended.Source == entry.Source {
+			entry.Suspended = suspended.Reason
+		}
+	}
+	return entry, nil
 }
 
 func (s *Service) probe(ctx context.Context, r indexer.RepoConfig) error {
@@ -641,7 +753,7 @@ func (s *Service) Status(ctx context.Context, source string) (Entry, bool, error
 		return Entry{}, false, personalkey.ErrUnavailable
 	}
 	for _, src := range content.Sources {
-		if src.Name != source || src.Origin != store.CatalogUI {
+		if src.Name != source || src.Origin != store.CatalogUI || src.Retired {
 			continue
 		}
 		entry := Entry{Source: src.Name, WorkspaceID: src.Workspace, PollCode: src.PollCode, Polled: !src.PolledAt.IsZero()}

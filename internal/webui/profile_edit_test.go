@@ -75,9 +75,12 @@ func (b *reader) offers(body string, editor bool, chosen ...personalkey.Scope) {
 	b.t.Helper()
 	want := map[personalkey.Scope]accessBox{}
 	for _, scope := range personalkey.Scopes() {
+		if (scope == personalkey.ScopeCreateWorkspace || scope == personalkey.ScopeDeleteWorkspace) && b.site.handler.Load().manager == nil {
+			continue
+		}
 		want[scope] = accessBox{
 			checked:  slices.Contains(chosen, scope),
-			disabled: scope == personalkey.ScopeEdit && !editor,
+			disabled: personalkey.RequiresEditor([]personalkey.Scope{scope}) && !editor,
 		}
 	}
 	if got := b.forms(body)[keysPath].access; !maps.Equal(got, want) {

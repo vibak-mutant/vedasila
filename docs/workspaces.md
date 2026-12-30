@@ -11,8 +11,38 @@ it: the interface offers no choice, and MCP calls without `workspace` are
 answered as by earlier releases, including the default document repository
 `knowledge-base`. With a list, exactly its workspaces exist.
 
-Workspaces come from the configuration or are
-[added in the web interface](#add-a-workspace-in-the-web-interface).
+Workspaces come from the configuration, the [web interface](#add-a-workspace-in-the-web-interface)
+or [MCP](#manage-workspaces-through-mcp).
+
+## Manage workspaces through MCP
+
+In **Profile**, an authorized editor can issue a personal key with **Create
+workspaces** (`workspace_create`), **Delete workspaces** (`workspace_delete`),
+or both. Select Reading and Search separately if the client also needs to use
+the documents. Existing keys and the Editing scope keep their original access.
+
+Call `create_workspace` with `name` and `url`. Optional `branch` defaults to
+`main`, and an empty or omitted `folder` selects the Git root. For example:
+
+```json
+{"name":"Support","url":"https://git.example.org/support/handbook.git","folder":"docs"}
+```
+
+The tool uses the same Git checks and credential rules as the web form.
+It returns `workspace_id`, `source_id` (the `repo` in document tools),
+`registration_state` and `indexing_state`. Other replicas discover the
+registration during their normal catalog refresh. Wait for
+`indexing_state: ready` before relying on search. Retrying the same request as
+the same editor returns the existing IDs and checks indexing again. Parallel
+requests with the same parameters create one record.
+
+Call `delete_workspace` with the returned ID, for example
+`{"workspace_id":"support"}`. It removes a
+workspace registered through the catalog from navigation and MCP queries.
+Configured workspaces and the built-in Default workspace cannot be removed
+this way. Git files and history stay in the repository. Retired source IDs
+stay reserved and a retry of their
+original creation request reports that the workspace was deleted.
 
 ## Add a workspace in the web interface
 

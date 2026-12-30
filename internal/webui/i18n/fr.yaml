@@ -106,6 +106,8 @@ key_scopes: Droits d’accès
 key_scope_search: Recherche
 key_scope_read: Lecture
 key_scope_edit: Modification
+key_scope_workspace_create: Créer des espaces de travail
+key_scope_workspace_delete: Supprimer des espaces de travail
 key_scopes_note: Les résultats de recherche contiennent aussi des extraits des documents.
 key_edit_warning: "Attention : un client muni de cette clé peut créer, modifier et supprimer des documents dans Git. Pour autoriser la recherche ou la lecture, sélectionnez ces droits séparément."
 key_edit_workspaces: Le droit de modification s’applique aux documents de tous les espaces de travail actuels et futurs.

@@ -76,7 +76,7 @@ func (s *Service) CheckEditor(ctx context.Context, owner Owner) error {
 
 // permits reports whether an account may hold a key with these scopes.
 func (s *Service) permits(owner Owner, scopes []Scope) bool {
-	return !slices.Contains(scopes, ScopeEdit) || s.CanEdit(owner)
+	return !RequiresEditor(scopes) || s.CanEdit(owner)
 }
 
 // Authenticate checks a key and its owner. Nothing of an earlier answer is
@@ -136,7 +136,36 @@ func (s *Service) authenticate(parent context.Context, token string) (*Principal
 	} else if !active {
 		return refuse("revoked", ErrInvalid)
 	}
-	return &Principal{KeyID: id, Scopes: record.Scopes}, "ok", nil
+	return &Principal{KeyID: id, Owner: record.Owner, Scopes: record.Scopes}, "ok", nil
+}
+
+// CheckWorkspaceAccess checks the key and its owner before a catalog change.
+func (s *Service) CheckWorkspaceAccess(ctx context.Context, principal *Principal, scope Scope) error {
+	if principal == nil || !slices.Contains(principal.Scopes, scope) {
+		return ErrDenied
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	record, active, err := s.store.Find(ctx, principal.KeyID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return ErrDenied
+	case err != nil:
+		return ErrUnavailable
+	case !active || record.Owner != principal.Owner || !slices.Contains(record.Scopes, scope):
+		return ErrDenied
+	}
+	if err := s.CheckEditor(ctx, record.Owner); err != nil {
+		return err
+	}
+	active, err = s.store.Use(ctx, principal.KeyID)
+	if err != nil {
+		return ErrUnavailable
+	}
+	if !active {
+		return ErrDenied
+	}
+	return nil
 }
 
 // Request describes a new key.

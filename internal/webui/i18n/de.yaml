@@ -106,6 +106,8 @@ key_scopes: Zugriffsrechte
 key_scope_search: Suchen
 key_scope_read: Lesen
 key_scope_edit: Bearbeiten
+key_scope_workspace_create: Arbeitsbereiche erstellen
+key_scope_workspace_delete: Arbeitsbereiche löschen
 key_scopes_note: Suchergebnisse enthalten auch Auszüge aus Dokumenten.
 key_edit_warning: "Achtung: Ein Client mit diesem Schlüssel kann Dokumente in Git erstellen, ändern und löschen. Wählen Sie Suchen und Lesen separat aus, wenn der Schlüssel auch diese Rechte haben soll."
 key_edit_workspaces: Das Bearbeitungsrecht gilt für Dokumente aller vorhandenen und künftigen Arbeitsbereiche.

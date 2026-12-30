@@ -51,33 +51,36 @@ func TestScopesOpenNamedToolsOnly(t *testing.T) {
 	search := []string{"search_documents", "search_all", "search_archive", "search_research", "search_headings"}
 	read := []string{"get_document", "get_toc", "read_section", "browse_documents", "list_documents", "list_workspaces", "regex_scan"}
 	edit := []string{"create_document", "update_document", "delete_document", "patch_section", "insert_section"}
+	catalog := []string{"create_workspace", "delete_workspace"}
 	never := []string{"index_documents", "clear_index", "a_new_tool", "Create_document", "create_document ", ""}
 	for name, tc := range map[string]struct {
 		scopes []Scope
 		want   []string
 	}{
 		"none": {nil, nil}, "search": {[]Scope{ScopeSearch}, search}, "read": {[]Scope{ScopeRead}, read}, "edit": {[]Scope{ScopeEdit}, edit},
-		"search and read": {[]Scope{ScopeSearch, ScopeRead}, slices.Concat(search, read)},
-		"search and edit": {[]Scope{ScopeSearch, ScopeEdit}, slices.Concat(search, edit)},
-		"read and edit":   {[]Scope{ScopeRead, ScopeEdit}, slices.Concat(read, edit)},
-		"default":         {DefaultScopes(), slices.Concat(search, read)},
-		"all":             {Scopes(), slices.Concat(search, read, edit)},
-		"unknown":         {[]Scope{"write", "Edit", "maintenance", ""}, nil},
+		"search and read":  {[]Scope{ScopeSearch, ScopeRead}, slices.Concat(search, read)},
+		"search and edit":  {[]Scope{ScopeSearch, ScopeEdit}, slices.Concat(search, edit)},
+		"read and edit":    {[]Scope{ScopeRead, ScopeEdit}, slices.Concat(read, edit)},
+		"default":          {DefaultScopes(), slices.Concat(search, read)},
+		"all":              {Scopes(), slices.Concat(search, read, edit, catalog)},
+		"workspace create": {[]Scope{ScopeCreateWorkspace}, catalog[:1]},
+		"workspace delete": {[]Scope{ScopeDeleteWorkspace}, catalog[1:]},
+		"unknown":          {[]Scope{"write", "Edit", "maintenance", ""}, nil},
 	} {
 		p := &Principal{Scopes: tc.scopes}
-		for _, tool := range slices.Concat(search, read, edit, never) {
+		for _, tool := range slices.Concat(search, read, edit, catalog, never) {
 			if got, want := p.Allows(tool), slices.Contains(tc.want, tool); got != want {
 				t.Errorf("%s: %q allowed %v", name, tool, got)
 			}
 		}
 	}
-	if len(tools) != len(search)+len(read)+len(edit) {
+	if len(tools) != len(search)+len(read)+len(edit)+len(catalog) {
 		t.Errorf("%d tools", len(tools))
 	}
 }
 
 func TestScopeLists(t *testing.T) {
-	if got := Scopes(); !slices.Equal(got, []Scope{"search", "read", "edit"}) {
+	if got := Scopes(); !slices.Equal(got, []Scope{"search", "read", "edit", "workspace_create", "workspace_delete"}) {
 		t.Errorf("all: %v", got)
 	}
 	if got := DefaultScopes(); !slices.Equal(got, []Scope{"search", "read"}) {

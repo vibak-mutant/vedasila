@@ -47,7 +47,7 @@ func newDefaultFixture(t *testing.T, repos []indexer.RepoConfig) *defaultFixture
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	if _, err := mountMCP(t.Context(), t.Context(), mux, cfg, keys, searcher, f.idx, f.rx); err != nil {
+	if _, err := mountMCP(t.Context(), t.Context(), mux, cfg, keys, searcher, f.idx, f.rx, nil); err != nil {
 		t.Fatal(err)
 	}
 	httpServer := httptest.NewServer(mux)

@@ -27,9 +27,11 @@ const (
 
 // scopeTitles are the strings which name the kinds of access.
 var scopeTitles = map[personalkey.Scope]string{
-	personalkey.ScopeSearch: "key_scope_search",
-	personalkey.ScopeRead:   "key_scope_read",
-	personalkey.ScopeEdit:   "key_scope_edit",
+	personalkey.ScopeSearch:          "key_scope_search",
+	personalkey.ScopeRead:            "key_scope_read",
+	personalkey.ScopeEdit:            "key_scope_edit",
+	personalkey.ScopeCreateWorkspace: "key_scope_workspace_create",
+	personalkey.ScopeDeleteWorkspace: "key_scope_workspace_delete",
 }
 
 // KeyManager keeps the personal keys. *personalkey.Service implements it and
@@ -56,12 +58,13 @@ type profile struct {
 }
 
 type keyForm struct {
-	Name         string
-	Days         string
-	Scopes       []choice // chosen beforehand
-	Edit         editChoice
-	MaxDays      int
-	MaxNameRunes int
+	Name             string
+	Days             string
+	Scopes           []choice // chosen beforehand
+	Edit             editChoice
+	WorkspaceActions []editChoice
+	MaxDays          int
+	MaxNameRunes     int
 }
 
 // editChoice is the access which changes documents. It is never chosen
@@ -154,6 +157,12 @@ func (h *Handler) renderProfile(w http.ResponseWriter, r *http.Request, status i
 	page.Form.Edit = editChoice{Allowed: canEdit, choice: choice{
 		Value: string(personalkey.ScopeEdit), Title: t[scopeTitles[personalkey.ScopeEdit]],
 	}}
+	if h.manager != nil {
+		for _, scope := range []personalkey.Scope{personalkey.ScopeCreateWorkspace, personalkey.ScopeDeleteWorkspace} {
+			page.Form.WorkspaceActions = append(page.Form.WorkspaceActions, editChoice{Allowed: canEdit,
+				choice: choice{Value: string(scope), Title: t[scopeTitles[scope]]}})
+		}
+	}
 	keys, err := h.keys.List(r.Context(), h.owner(current))
 	if err != nil {
 		page.Unlisted = true
@@ -193,7 +202,7 @@ func rowOf(key personalkey.Key, t dictionary, now time.Time, canEdit bool) keyRo
 	case key.Active(now):
 		row.Revoke = profilePath + "/keys/" + key.ID + "/revoke"
 		// A key which edits is refused as a whole once its owner may not edit.
-		row.Active = canEdit || !slices.Contains(key.Scopes, personalkey.ScopeEdit)
+		row.Active = canEdit || !personalkey.RequiresEditor(key.Scopes)
 		row.State = t["key_active"]
 		if !row.Active {
 			row.State = t["key_edit_blocked"]
@@ -241,6 +250,10 @@ func (h *Handler) refuseKey(w http.ResponseWriter, r *http.Request, status int, 
 			page.Form.Scopes[i].Selected = slices.Contains(scopes, personalkey.Scope(scope.Value))
 		}
 		page.Form.Edit.Selected = page.Form.Edit.Allowed && slices.Contains(scopes, personalkey.ScopeEdit)
+		for i := range page.Form.WorkspaceActions {
+			action := &page.Form.WorkspaceActions[i]
+			action.Selected = action.Allowed && slices.Contains(scopes, personalkey.Scope(action.Value))
+		}
 	})
 }
 
@@ -270,7 +283,7 @@ func (h *Handler) issueKey(w http.ResponseWriter, r *http.Request, current sessi
 		return
 	}
 	// The box is disabled for other readers, but anybody can send its value.
-	if slices.Contains(request.Scopes, personalkey.ScopeEdit) && !h.keys.CanEdit(h.owner(current)) {
+	if personalkey.RequiresEditor(request.Scopes) && !h.keys.CanEdit(h.owner(current)) {
 		refuse(http.StatusForbidden, "key_edit_denied")
 		return
 	}
@@ -315,7 +328,7 @@ func (h *Handler) makeKey(ctx context.Context, w http.ResponseWriter, r *http.Re
 	refuse := func(status int, notice string) {
 		h.refuseKey(w, r, status, current, notice, request.Name, strconv.Itoa(request.Days), request.Scopes)
 	}
-	if slices.Contains(request.Scopes, personalkey.ScopeEdit) && !h.keys.CanEdit(h.owner(current)) {
+	if personalkey.RequiresEditor(request.Scopes) && !h.keys.CanEdit(h.owner(current)) {
 		refuse(http.StatusForbidden, "key_edit_denied")
 		return
 	}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 - 2026-12-30
+
+- Editors can register Git workspaces and remove catalog-managed workspaces through MCP. Creation and deletion each have a separate personal-key scope.
+
 ## 1.2.4 - 2026-12-29
 
 - The document tree has right-side disclosure indicators, clearer nesting and a solid highlight for the current document. Automatically named folders hide numeric sort prefixes in the sidebar.

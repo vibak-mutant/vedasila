@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/vibak-mutant/vedasila/internal/personalkey"
 	"github.com/vibak-mutant/vedasila/migrations"
 )
 
@@ -193,6 +194,32 @@ func (s *PgCatalog) ConfirmRebuilt(ctx context.Context, cleared int64, covers fu
 
 // UpdateCatalog serialises the updates of all replicas with one lock.
 func (s *PgCatalog) UpdateCatalog(ctx context.Context, change func(Catalog, NameUsed) (Catalog, error)) error {
+	return s.updateCatalog(ctx, change, nil)
+}
+
+// UpdateCatalogForKey checks the credential under the same transaction as the
+// catalog change. Revocation must either precede this check or wait until the
+// write commits.
+func (s *PgCatalog) UpdateCatalogForKey(ctx context.Context, principal *personalkey.Principal, scope personalkey.Scope, checkOwner func(context.Context, personalkey.Owner) error, change func(Catalog, NameUsed) (Catalog, error)) error {
+	return s.updateCatalog(ctx, change, func(tx pgx.Tx) error {
+		// The directory check needs no database connection. Check it after
+		// waiting for the catalog but before locking the key row.
+		if err := checkOwner(ctx, principal.Owner); err != nil {
+			return err
+		}
+		var live string
+		err := tx.QueryRow(ctx, `SELECT id FROM personal_access_keys
+			WHERE id = $1 AND issuer = $2 AND subject = $3 AND $4 = ANY(scopes)
+			AND `+personalKeyActive+` FOR SHARE`,
+			principal.KeyID, principal.Owner.Issuer, principal.Owner.Subject, string(scope)).Scan(&live)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return personalkey.ErrDenied
+		}
+		return err
+	})
+}
+
+func (s *PgCatalog) updateCatalog(ctx context.Context, change func(Catalog, NameUsed) (Catalog, error), check func(pgx.Tx) error) error {
 	return s.locked(ctx, func(tx pgx.Tx, current Catalog) error {
 		delta, err := change(current, func(ctx context.Context, name string) (used bool, err error) {
 			err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM source_bindings WHERE repo = $1)
@@ -203,6 +230,11 @@ func (s *PgCatalog) UpdateCatalog(ctx context.Context, change func(Catalog, Name
 		})
 		if err != nil {
 			return err
+		}
+		if check != nil {
+			if err := check(tx); err != nil {
+				return err
+			}
 		}
 		for _, w := range delta.Workspaces {
 			if _, err := tx.Exec(ctx, `INSERT INTO catalog_workspaces

@@ -418,6 +418,7 @@ func TestEditNeedsAnEditor(t *testing.T) {
 	}
 	tools := map[string]personalkey.Scope{
 		"search_documents": personalkey.ScopeSearch, "get_document": personalkey.ScopeRead, "update_document": personalkey.ScopeEdit,
+		"create_workspace": personalkey.ScopeCreateWorkspace, "delete_workspace": personalkey.ScopeDeleteWorkspace,
 		"index_documents": "", "clear_index": "", "a_new_tool": "",
 	}
 	all := personalkey.Scopes()
@@ -430,7 +431,7 @@ func TestEditNeedsAnEditor(t *testing.T) {
 			}
 		}
 		var refusal error
-		if slices.Contains(scopes, personalkey.ScopeEdit) {
+		if personalkey.RequiresEditor(scopes) {
 			refusal = personalkey.ErrDenied
 		} else {
 			withoutEdit++
@@ -439,7 +440,7 @@ func TestEditNeedsAnEditor(t *testing.T) {
 		if token, _, err := s.Issue(t.Context(), reader, request); !errors.Is(err, refusal) || (token == "") != (refusal != nil) {
 			t.Errorf("%v for a reader: %v", scopes, err)
 		}
-		token, _, err := s.Issue(t.Context(), editor, request)
+		token, key, err := s.Issue(t.Context(), editor, request)
 		if err != nil {
 			t.Fatalf("%v for an editor: %v", scopes, err)
 		}
@@ -456,6 +457,9 @@ func TestEditNeedsAnEditor(t *testing.T) {
 			if principal, err := s.Authenticate(t.Context(), token); !errors.Is(err, refusal) || (principal == nil) != (refusal != nil) {
 				t.Errorf("%v with %s: %+v %v", scopes, name, principal, err)
 			}
+		}
+		if err := s.Revoke(t.Context(), editor, key.ID); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if list, err := s.List(t.Context(), reader); err != nil || len(list) != withoutEdit {

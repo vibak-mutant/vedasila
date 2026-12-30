@@ -10,9 +10,8 @@ import (
 	"time"
 )
 
-// The sources of an indexer can grow while it runs. Readers take an immutable
-// snapshot; only AddSources publishes a new one. A source is never removed or
-// changed during the life of a process.
+// Readers take an immutable snapshot. Catalog changes publish a new snapshot
+// without changing any source already in use.
 
 // polling is what StartPolling started. It takes further sources until the
 // process stops. catalogMu guards it.
@@ -21,6 +20,7 @@ type polling struct {
 	ready  *atomic.Bool
 	wg     sync.WaitGroup
 	closed bool // no source joins once the shutdown waits
+	cancel map[string]context.CancelFunc
 }
 
 // list returns the current snapshot. Callers must not change it.
@@ -40,10 +40,33 @@ func (idx *Indexer) publish(repos []RepoConfig) {
 // reader can see a new source, so that no row of it can be shown unchecked.
 // Only Git sources can be added: the clients of other sources are made by New.
 func (idx *Indexer) AddSources(repos []RepoConfig) int {
+	return idx.syncSources(repos, false)
+}
+
+// SyncCatalogSources installs new sources and stops polling retired ones.
+func (idx *Indexer) SyncCatalogSources(repos []RepoConfig) int {
+	return idx.syncSources(repos, true)
+}
+
+func (idx *Indexer) syncSources(repos []RepoConfig, retire bool) int {
 	idx.catalogMu.Lock()
 	defer idx.catalogMu.Unlock()
 	current := idx.list()
 	next := slices.Clone(current)
+	if retire {
+		next = slices.DeleteFunc(next, func(r RepoConfig) bool {
+			if slices.ContainsFunc(repos, func(configured RepoConfig) bool { return r.Name == configured.Name }) {
+				return false
+			}
+			if idx.polls != nil {
+				if stop := idx.polls.cancel[r.Name]; stop != nil {
+					stop()
+					delete(idx.polls.cancel, r.Name)
+				}
+			}
+			return true
+		})
+	}
 	var added []RepoConfig
 	for _, r := range repos {
 		if !r.IsGit() || slices.ContainsFunc(next, func(have RepoConfig) bool { return have.Name == r.Name }) {
@@ -52,7 +75,7 @@ func (idx *Indexer) AddSources(repos []RepoConfig) int {
 		next = append(next, r)
 		added = append(added, r)
 	}
-	if len(added) == 0 {
+	if len(added) == 0 && len(next) == len(current) {
 		return 0
 	}
 	idx.pin(next)
@@ -70,28 +93,30 @@ func (idx *Indexer) AddSources(repos []RepoConfig) int {
 // ends. The caller holds catalogMu.
 func (idx *Indexer) startSource(repo RepoConfig) {
 	p := idx.polls
+	ctx, cancel := context.WithCancel(p.ctx)
+	p.cancel[repo.Name] = cancel
 	if repo.IsGit() {
-		p.wg.Go(func() { idx.keepGitClone(p.ctx, repo) })
+		p.wg.Go(func() { idx.keepGitClone(ctx, repo) })
 	}
 	p.wg.Go(func() {
 		slog.Info("starting initial index", "repo", repo.Name)
-		result := idx.pollRepo(p.ctx, repo, p.ready)
+		result := idx.pollRepo(ctx, repo, p.ready)
 		slog.Info("initial index done", "repo", repo.Name, "message", result.Message,
 			"files", result.ProcessedFiles, "chunks", result.TotalChunks)
-		idx.UpdateReadiness(p.ctx, p.ready, result)
+		idx.UpdateReadiness(ctx, p.ready, result)
 
 		ticker := time.NewTicker(repo.ParseInterval())
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				res := idx.pollRepo(p.ctx, repo, p.ready)
+				res := idx.pollRepo(ctx, repo, p.ready)
 				if res.TotalChunks > 0 || res.ProcessedFiles > 0 {
 					slog.Info("poll index done", "repo", repo.Name, "message", res.Message,
 						"files", res.ProcessedFiles, "chunks", res.TotalChunks)
 				}
-				idx.UpdateReadiness(p.ctx, p.ready, res)
-			case <-p.ctx.Done():
+				idx.UpdateReadiness(ctx, p.ready, res)
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -133,7 +158,7 @@ func (idx *Indexer) StartPolling(ctx context.Context, ready *atomic.Bool) (wait 
 
 	idx.catalogMu.Lock()
 	defer idx.catalogMu.Unlock()
-	p := &polling{ctx: ctx, ready: ready}
+	p := &polling{ctx: ctx, ready: ready, cancel: make(map[string]context.CancelFunc)}
 	idx.polls = p
 	for _, repo := range idx.list() {
 		initializeMetrics(repo.Name)
